@@ -6,7 +6,7 @@ extends SceneTree
 const RECIPES: Array = [
 	[false, false, false, false, false, false, false, 0],
 	[false, true, false, false, false, false, false, 1],
-	[true, false, false, false, false, false, false, 2],
+	[true, false, false, false, true, false, false, 2],
 	[false, false, true, false, false, false, false, 3],
 	[true, false, true, false, false, false, false, 4],
 	[false, false, false, true, true, false, false, 6],
@@ -30,6 +30,13 @@ const RECIPES: Array = [
 	[true, false, false, true, true, false, true, 25],
 	[true, false, false, false, false, true, true, 26],
 	[true, false, false, true, false, true, false, 27],
+	[false, false, false, false, true, false, false, 28],
+	[true, true, false, false, false, false, false, 29],
+	[true, true, false, false, false, false, true, 30],
+	[true, true, false, true, false, false, false, 31],
+	[true, false, true, false, false, false, true, 32],
+	[true, true, false, true, false, false, true, 33],
+	[true, false, true, true, false, false, true, 34],
 ]
 
 var _UnitSim

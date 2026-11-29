@@ -32,7 +32,7 @@ The master picture is the source art the sprite sheets are made from.
     </tr>
     <tr>
       <td>Knight</td>
-      <td>×</td><td>×</td><td></td><td></td><td></td><td></td><td></td><td></td>
+      <td>×</td><td>×</td><td></td><td></td><td></td><td>×</td><td></td><td></td>
       <td><img src="source_art/images/blue/knight/knight.png" width="96" alt="knight"></td>
     </tr>
     <tr>
@@ -149,6 +149,41 @@ The master picture is the source art the sprite sheets are made from.
       <td>Armoured lancer</td>
       <td>×</td><td>×</td><td></td><td></td><td>×</td><td></td><td>×</td><td></td>
       <td><img src="source_art/images/blue/armoured_lancer/armoured_lancer.png" width="96" alt="armoured lancer"></td>
+    </tr>
+    <tr>
+      <td>Swordsman</td>
+      <td>×</td><td></td><td></td><td></td><td></td><td>×</td><td></td><td></td>
+      <td><img src="source_art/images/blue/swordsman/swordsman.png" width="96" alt="swordsman"></td>
+    </tr>
+    <tr>
+      <td>Mounted spearman</td>
+      <td>×</td><td>×</td><td>×</td><td></td><td></td><td></td><td></td><td></td>
+      <td><img src="source_art/images/blue/mounted_spearman/mounted_spearman.png" width="96" alt="mounted spearman"></td>
+    </tr>
+    <tr>
+      <td>Shielded mounted spearman</td>
+      <td>×</td><td>×</td><td>×</td><td></td><td></td><td></td><td></td><td>×</td>
+      <td><img src="source_art/images/blue/shielded_mounted_spearman/shielded_mounted_spearman.png" width="96" alt="shielded mounted spearman"></td>
+    </tr>
+    <tr>
+      <td>Armoured mounted spearman</td>
+      <td>×</td><td>×</td><td>×</td><td></td><td>×</td><td></td><td></td><td></td>
+      <td><img src="source_art/images/blue/armoured_mounted_spearman/armoured_mounted_spearman.png" width="96" alt="armoured mounted spearman"></td>
+    </tr>
+    <tr>
+      <td>Shielded horse archer</td>
+      <td>×</td><td>×</td><td></td><td>×</td><td></td><td></td><td></td><td>×</td>
+      <td><img src="source_art/images/blue/shielded_horse_archer/shielded_horse_archer.png" width="96" alt="shielded horse archer"></td>
+    </tr>
+    <tr>
+      <td>Armoured mounted spearman with shield</td>
+      <td>×</td><td>×</td><td>×</td><td></td><td>×</td><td></td><td></td><td>×</td>
+      <td><img src="source_art/images/blue/armoured_mounted_spearman_with_shield/armoured_mounted_spearman_with_shield.png" width="96" alt="armoured mounted spearman with shield"></td>
+    </tr>
+    <tr>
+      <td>Armoured horse archer with shield</td>
+      <td>×</td><td>×</td><td></td><td>×</td><td>×</td><td></td><td></td><td>×</td>
+      <td><img src="source_art/images/blue/armoured_horse_archer_with_shield/armoured_horse_archer_with_shield.png" width="96" alt="armoured horse archer with shield"></td>
     </tr>
     <tr>
       <td>Dragon</td>

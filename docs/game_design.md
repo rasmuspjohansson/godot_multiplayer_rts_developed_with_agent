@@ -20,7 +20,7 @@ The equipment decides the type, checked in this order: Horse+Bow, Bow, Horse, Sp
 |------|-----------|----|--------|---------|-------|-------|
 | Horse archer (`bauer_horse_archer`) | horse + bow | 200 | 6 | 2 | 120 (ranged) | fast |
 | Bowman | bow | 100 | 6 | 2 | 120 (ranged) | normal |
-| Knight | horse | 200 | 10 | 2 | 22 | fast |
+| Knight | horse + sword | 200 | 10 | 2 | 22 | fast |
 | Spearman | spear | 100 | 13 | 2 | 30 | normal |
 | Clubman | none | 100 | 8 | 2 | 22 | normal |
 | Dragon (neutral) | — | 600 | 56 | 10 | 106 | slow |

@@ -2955,6 +2955,9 @@ func _create_army(aid: String, pid: int, pname: String, pos: Vector2, dir: float
 	var use_sword: bool = equipment.get("sword", false)
 	var use_long_spear: bool = equipment.get("long_spear", false)
 	var use_shield: bool = equipment.get("shield", false)
+	# The knight picture is horse + sword. A map horse with no weapon is that rider.
+	if use_horse and not use_spear and not use_bow and not use_sword and not use_long_spear:
+		use_sword = true
 	var is_dragon: bool = equipment.get("dragon", false)
 	var named := str(equipment.get("unit", ""))
 	var n: int = clampi(int(equipment.get("soldiers", DEFAULT_SOLDIERS_PER_ARMY)), 1, MAX_SOLDIERS_PER_ARMY)

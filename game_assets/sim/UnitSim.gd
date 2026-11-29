@@ -7,7 +7,7 @@ const SpatialHash := preload("res://sim/SpatialHash.gd")
 const Formation := preload("res://sim/FormationController.gd")
 const ArrowTrajectory := preload("res://ArrowTrajectory.gd")
 
-enum UnitType { CLUBMAN, SPEARMAN, KNIGHT, BOWMAN, HORSE_ARCHER, DRAGON, ARMORED_SWORDSMAN, ARMORED_BOWMAN, KNIGHT_LONG_SPEAR, SWORDSMAN_SHIELD, ARMOURED_SWORDSMAN_SHIELD, MOUNTED_KNIGHT_SHIELD, MOUNTED_LANCE_KNIGHT, ARMOURED_PIKE, DRAGON_2, SHIELDED_SPEARMAN, ARMOURED_SPEARMAN, ARMOURED_SPEARMAN_SHIELD, PIKEMAN, SHIELDED_PIKEMAN, ARMOURED_PIKEMAN_SHIELD, SHIELDED_BOWMAN, ARMOURED_BOWMAN_SHIELD, ARMOURED_HORSE_ARCHER, ARMOURED_KNIGHT, ARMOURED_KNIGHT_SHIELD, SHIELDED_LANCER, ARMOURED_LANCER }
+enum UnitType { CLUBMAN, SPEARMAN, KNIGHT, BOWMAN, HORSE_ARCHER, DRAGON, ARMORED_SWORDSMAN, ARMORED_BOWMAN, KNIGHT_LONG_SPEAR, SWORDSMAN_SHIELD, ARMOURED_SWORDSMAN_SHIELD, MOUNTED_KNIGHT_SHIELD, MOUNTED_LANCE_KNIGHT, ARMOURED_PIKE, DRAGON_2, SHIELDED_SPEARMAN, ARMOURED_SPEARMAN, ARMOURED_SPEARMAN_SHIELD, PIKEMAN, SHIELDED_PIKEMAN, ARMOURED_PIKEMAN_SHIELD, SHIELDED_BOWMAN, ARMOURED_BOWMAN_SHIELD, ARMOURED_HORSE_ARCHER, ARMOURED_KNIGHT, ARMOURED_KNIGHT_SHIELD, SHIELDED_LANCER, ARMOURED_LANCER, SWORDSMAN, MOUNTED_SPEARMAN, SHIELDED_MOUNTED_SPEARMAN, ARMOURED_MOUNTED_SPEARMAN, SHIELDED_HORSE_ARCHER, ARMOURED_MOUNTED_SPEARMAN_SHIELD, ARMOURED_HORSE_ARCHER_SHIELD }
 
 const SIM_DT := 0.05
 const F_ALIVE := 1
@@ -267,7 +267,7 @@ static func unit_type_for_loadout(horse: bool, spear: bool, bow: bool, armour: b
 			return UnitType.CLUBMAN
 		2:
 			return UnitType.SPEARMAN
-		1:
+		17:
 			return UnitType.KNIGHT
 		4:
 			return UnitType.BOWMAN
@@ -315,11 +315,28 @@ static func unit_type_for_loadout(horse: bool, spear: bool, bow: bool, armour: b
 			return UnitType.SHIELDED_LANCER
 		41:
 			return UnitType.ARMOURED_LANCER
+		16:
+			return UnitType.SWORDSMAN
+		3:
+			return UnitType.MOUNTED_SPEARMAN
+		67:
+			return UnitType.SHIELDED_MOUNTED_SPEARMAN
+		11:
+			return UnitType.ARMOURED_MOUNTED_SPEARMAN
+		69:
+			return UnitType.SHIELDED_HORSE_ARCHER
+		75:
+			return UnitType.ARMOURED_MOUNTED_SPEARMAN_SHIELD
+		77:
+			return UnitType.ARMOURED_HORSE_ARCHER_SHIELD
 		_:
 			return -1
 
 static func unit_type_for_equipment(horse: bool, spear: bool, bow: bool) -> int:
-	return unit_type_for_loadout(horse, spear, bow)
+	# This older call has no sword flag. The knight sprite is a rider with a sword,
+	# so a horse and no other weapon is that knight.
+	var sword := horse and not spear and not bow
+	return unit_type_for_loadout(horse, spear, bow, false, sword)
 
 static func unit_type_name(t: int) -> String:
 	match t:
@@ -350,6 +367,13 @@ static func unit_type_name(t: int) -> String:
 		UnitType.ARMOURED_KNIGHT_SHIELD: return "armoured_knight_with_sword_and_shield"
 		UnitType.SHIELDED_LANCER: return "shielded_lancer"
 		UnitType.ARMOURED_LANCER: return "armoured_lancer"
+		UnitType.SWORDSMAN: return "swordsman"
+		UnitType.MOUNTED_SPEARMAN: return "mounted_spearman"
+		UnitType.SHIELDED_MOUNTED_SPEARMAN: return "shielded_mounted_spearman"
+		UnitType.ARMOURED_MOUNTED_SPEARMAN: return "armoured_mounted_spearman"
+		UnitType.SHIELDED_HORSE_ARCHER: return "shielded_horse_archer"
+		UnitType.ARMOURED_MOUNTED_SPEARMAN_SHIELD: return "armoured_mounted_spearman_with_shield"
+		UnitType.ARMOURED_HORSE_ARCHER_SHIELD: return "armoured_horse_archer_with_shield"
 		_: return "clubman"
 
 static func speed_for_type(t: int) -> float:
@@ -1999,8 +2023,8 @@ func _perform_attack(i: int, t: int) -> void:
 		return
 	_ensure_rules()
 	var atk := attack[i]
-	var knight_like := utype[i] == UnitType.KNIGHT or utype[i] == UnitType.KNIGHT_LONG_SPEAR or utype[i] == UnitType.MOUNTED_KNIGHT_SHIELD or utype[i] == UnitType.MOUNTED_LANCE_KNIGHT or utype[i] == UnitType.ARMOURED_KNIGHT or utype[i] == UnitType.ARMOURED_KNIGHT_SHIELD or utype[i] == UnitType.SHIELDED_LANCER or utype[i] == UnitType.ARMOURED_LANCER
-	var spear_like := utype[i] == UnitType.SPEARMAN or utype[i] == UnitType.KNIGHT_LONG_SPEAR or utype[i] == UnitType.ARMOURED_PIKE or utype[i] == UnitType.MOUNTED_LANCE_KNIGHT or utype[i] == UnitType.SHIELDED_SPEARMAN or utype[i] == UnitType.ARMOURED_SPEARMAN or utype[i] == UnitType.ARMOURED_SPEARMAN_SHIELD or utype[i] == UnitType.PIKEMAN or utype[i] == UnitType.SHIELDED_PIKEMAN or utype[i] == UnitType.ARMOURED_PIKEMAN_SHIELD or utype[i] == UnitType.SHIELDED_LANCER or utype[i] == UnitType.ARMOURED_LANCER
+	var knight_like := utype[i] == UnitType.KNIGHT or utype[i] == UnitType.KNIGHT_LONG_SPEAR or utype[i] == UnitType.MOUNTED_KNIGHT_SHIELD or utype[i] == UnitType.MOUNTED_LANCE_KNIGHT or utype[i] == UnitType.ARMOURED_KNIGHT or utype[i] == UnitType.ARMOURED_KNIGHT_SHIELD or utype[i] == UnitType.SHIELDED_LANCER or utype[i] == UnitType.ARMOURED_LANCER or utype[i] == UnitType.MOUNTED_SPEARMAN or utype[i] == UnitType.SHIELDED_MOUNTED_SPEARMAN or utype[i] == UnitType.ARMOURED_MOUNTED_SPEARMAN or utype[i] == UnitType.ARMOURED_MOUNTED_SPEARMAN_SHIELD
+	var spear_like := utype[i] == UnitType.SPEARMAN or utype[i] == UnitType.KNIGHT_LONG_SPEAR or utype[i] == UnitType.ARMOURED_PIKE or utype[i] == UnitType.MOUNTED_LANCE_KNIGHT or utype[i] == UnitType.SHIELDED_SPEARMAN or utype[i] == UnitType.ARMOURED_SPEARMAN or utype[i] == UnitType.ARMOURED_SPEARMAN_SHIELD or utype[i] == UnitType.PIKEMAN or utype[i] == UnitType.SHIELDED_PIKEMAN or utype[i] == UnitType.ARMOURED_PIKEMAN_SHIELD or utype[i] == UnitType.SHIELDED_LANCER or utype[i] == UnitType.ARMOURED_LANCER or utype[i] == UnitType.MOUNTED_SPEARMAN or utype[i] == UnitType.SHIELDED_MOUNTED_SPEARMAN or utype[i] == UnitType.ARMOURED_MOUNTED_SPEARMAN or utype[i] == UnitType.ARMOURED_MOUNTED_SPEARMAN_SHIELD
 	var spear_foot := utype[t] == UnitType.SPEARMAN or utype[t] == UnitType.SHIELDED_SPEARMAN or utype[t] == UnitType.ARMOURED_SPEARMAN or utype[t] == UnitType.ARMOURED_SPEARMAN_SHIELD or utype[t] == UnitType.PIKEMAN or utype[t] == UnitType.SHIELDED_PIKEMAN or utype[t] == UnitType.ARMOURED_PIKEMAN_SHIELD or utype[t] == UnitType.ARMOURED_PIKE
 	if spear_like and (flags[t] & F_HORSE) != 0:
 		atk += _spear_vs_horse_attack
