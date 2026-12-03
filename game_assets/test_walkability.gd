@@ -109,24 +109,33 @@ func _begin():
 			quit(1)
 			return
 
-	var ground: Node = w.get_node_or_null("Ground")
-	if ground == null or not ground is MeshInstance3D:
-		print("TEST_WALKABILITY_FAIL: missing Ground")
+	var chunks: Array = w.ground_chunk_meshes()
+	if chunks.is_empty():
+		print("TEST_WALKABILITY_FAIL: missing Ground chunks")
 		quit(1)
 		return
-	var mesh: Mesh = ground.mesh
-	var mat: Material = mesh.surface_get_material(0)
-	if mat == null or not mat is ShaderMaterial:
+	var blocked_alpha := false
+	var saw_shader := false
+	for chunk in chunks:
+		var mesh_node := chunk as MeshInstance3D
+		var mat: Material = mesh_node.material_override
+		if mat is ShaderMaterial:
+			saw_shader = true
+		var mesh: Mesh = mesh_node.mesh
+		if mesh == null or mesh.get_surface_count() == 0:
+			continue
+		var arrays: Array = mesh.surface_get_arrays(0)
+		var colors: PackedColorArray = arrays[Mesh.ARRAY_COLOR]
+		for c in colors:
+			if c.a < 0.5:
+				blocked_alpha = true
+				break
+		if blocked_alpha:
+			break
+	if not saw_shader:
 		print("TEST_WALKABILITY_FAIL: ground missing ShaderMaterial")
 		quit(1)
 		return
-	var arrays: Array = mesh.surface_get_arrays(0)
-	var colors: PackedColorArray = arrays[Mesh.ARRAY_COLOR]
-	var blocked_alpha := false
-	for c in colors:
-		if c.a < 0.5:
-			blocked_alpha = true
-			break
 	if not blocked_alpha:
 		print("TEST_WALKABILITY_FAIL: no blocked vertex alpha on ground")
 		quit(1)

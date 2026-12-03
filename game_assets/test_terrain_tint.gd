@@ -31,28 +31,35 @@ func _begin():
 	for _i in range(10):
 		await physics_frame
 
-	var ground: Node = w.get_node_or_null("Ground")
-	if ground == null or not ground is MeshInstance3D:
-		print("TEST_TERRAIN_TINT_FAIL: missing Ground MeshInstance3D")
+	var chunks: Array = w.ground_chunk_meshes()
+	if chunks.is_empty():
+		print("TEST_TERRAIN_TINT_FAIL: ground has no chunk meshes")
 		quit(1)
 		return
-
-	var mesh: Mesh = ground.mesh
-	if mesh == null or mesh.get_surface_count() == 0:
-		print("TEST_TERRAIN_TINT_FAIL: ground has no mesh surface")
-		quit(1)
-		return
-
-	var arrays: Array = mesh.surface_get_arrays(0)
-	var colors: PackedColorArray = arrays[Mesh.ARRAY_COLOR]
-	var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	var colors := PackedColorArray()
+	var verts := PackedVector3Array()
+	var saw_material := false
+	for chunk in chunks:
+		var mesh_node := chunk as MeshInstance3D
+		var mesh: Mesh = mesh_node.mesh
+		if mesh == null or mesh.get_surface_count() == 0:
+			continue
+		var mat: Material = mesh_node.material_override
+		if mat == null:
+			mat = mesh.surface_get_material(0)
+		if mat is ShaderMaterial or mat is StandardMaterial3D:
+			saw_material = true
+		var arrays: Array = mesh.surface_get_arrays(0)
+		var part_colors: PackedColorArray = arrays[Mesh.ARRAY_COLOR]
+		var part_verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		for i in range(part_verts.size()):
+			verts.append(part_verts[i])
+			colors.append(part_colors[i])
 	if colors.is_empty() or verts.is_empty():
 		print("TEST_TERRAIN_TINT_FAIL: missing vertex colors or vertices")
 		quit(1)
 		return
-
-	var mat: Material = mesh.surface_get_material(0)
-	if mat == null or not (mat is StandardMaterial3D or mat is ShaderMaterial):
+	if not saw_material:
 		print("TEST_TERRAIN_TINT_FAIL: missing ground material")
 		quit(1)
 		return

@@ -13,6 +13,7 @@ const _NetSync = preload("res://sim/NetSync.gd")
 const _UnitRenderer = preload("res://sim/UnitRenderer.gd")
 const _FogOfWar = preload("res://sim/FogOfWar.gd")
 const _UnitAudio = preload("res://sim/UnitAudio.gd")
+const _TerrainChunks = preload("res://TerrainChunks.gd")
 
 ## Army size is a per-army parameter: map JSON `soldiers`, draft UI spin box, stress flag.
 const DEFAULT_SOLDIERS_PER_ARMY := 10
@@ -208,6 +209,13 @@ var _terrain_step: float = _TERRAIN_STEP
 var _max_terrain_height: float = 0.0
 var _water_basins: Array = []
 var _walkability: WalkabilityGrid = null
+var _chunks = null
+var _terrain_p50: float = 0.0
+var _terrain_p90: float = 0.0
+var water_from_cache := false
+## Tests set these before the node enters the tree.
+var force_stream_terrain := false
+var force_dedicated_visuals := false
 ## When true, World is a map-editor preview: terrain only, local camera, no match/UI/RPCs.
 var preview_only := false
 
@@ -225,6 +233,15 @@ func _camera_pan_speed() -> float:
 
 func _ground_ray_length() -> float:
 	return _map_diagonal() + _max_terrain_height + 2000.0
+
+func _refresh_terrain_heights() -> void:
+	_recompute_max_terrain_height()
+	var percentiles := _terrain_percentiles(_terrain_heights)
+	_terrain_p50 = percentiles.x
+	_terrain_p90 = percentiles.y
+	_sync_height_grids()
+	if _chunks != null:
+		_chunks.set_tint_stats(_terrain_p50, _terrain_p90, _max_terrain_height)
 
 func _recompute_max_terrain_height() -> void:
 	_max_terrain_height = 0.0
@@ -251,7 +268,8 @@ func _lighting_shadow_max_distance(lighting: Dictionary) -> float:
 	var configured: float = float(lighting.get("shadow_max_distance", -1.0))
 	if configured >= 0.0:
 		return configured
-	return maxf(800.0, _map_diagonal() * 0.35 + _max_terrain_height * 1.5)
+	# Cap at the view. A shadow map the size of the whole map goes soft on large maps.
+	return minf(2000.0, maxf(800.0, _map_diagonal() * 0.35 + _max_terrain_height * 1.5))
 
 func _configure_map_lighting() -> void:
 	var cfg := MapConfig.get_lighting()
@@ -503,19 +521,130 @@ func _on_visibility_mid_timeout() -> void:
 		return
 	_log_unit_visibility("mid_match")
 
+func _log_load_ms(stage: String, t0: int) -> void:
+	var ms := float(Time.get_ticks_usec() - t0) / 1000.0
+	print("TEST_MAP_LOAD_MS: stage=%s ms=%.1f map=%s" % [stage, ms, MapConfig.map_size])
+
+func _enet_peer() -> ENetMultiplayerPeer:
+	var peer = multiplayer.multiplayer_peer
+	if peer is ENetMultiplayerPeer:
+		return peer
+	return null
+
+func _dedicated_server() -> bool:
+	if force_dedicated_visuals:
+		return true
+	var peer := _enet_peer()
+	return peer != null and peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED and multiplayer.is_server()
+
+func _stream_terrain() -> bool:
+	if _dedicated_server():
+		return false
+	if force_stream_terrain or preview_only:
+		return true
+	var peer := _enet_peer()
+	return peer != null and peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED and not multiplayer.is_server()
+
+func _clear_ground_collision() -> void:
+	var gc := get_node_or_null("GroundCollision")
+	if gc is StaticBody3D:
+		gc.collision_layer = 2
+		gc.collision_mask = 0
+		var shape_node := gc.get_node_or_null("CollisionShape3D")
+		if shape_node is CollisionShape3D:
+			shape_node.shape = null
+
+func _load_map_content() -> void:
+	var t_all := Time.get_ticks_usec()
+	_build_terrain()
+	var t_water := Time.get_ticks_usec()
+	add_water()
+	_log_load_ms("water", t_water)
+	var t_walk := Time.get_ticks_usec()
+	_build_walkability()
+	_log_load_ms("walkability", t_walk)
+	if _dedicated_server():
+		var ground := get_node_or_null("Ground")
+		if ground is MeshInstance3D:
+			ground.mesh = null
+		print("TEST_TERRAIN_VISUALS_SKIPPED: map=%s" % MapConfig.map_size)
+		_log_load_ms("total", t_all)
+		return
+	if _multiplayer_active() and not multiplayer.is_server():
+		_look_at_xz = _local_start_look_xz()
+	_ensure_ground_material()
+	_configure_map_lighting()
+	var t_mesh := Time.get_ticks_usec()
+	_build_terrain_view()
+	_log_load_ms("mesh", t_mesh)
+	var t_veg := Time.get_ticks_usec()
+	_build_vegetation()
+	_apply_foliage_lod()
+	_log_load_ms("vegetation", t_veg)
+	var t_bg := Time.get_ticks_usec()
+	_build_background()
+	_log_load_ms("background", t_bg)
+	_log_load_ms("total", t_all)
+
+func _build_terrain_view() -> void:
+	var ground := get_node_or_null("Ground")
+	if ground == null:
+		ground = Node3D.new()
+		ground.name = "Ground"
+		add_child(ground)
+	if ground is MeshInstance3D:
+		ground.mesh = null
+	_chunks = _TerrainChunks.new()
+	_chunks.setup(
+		self, ground, _terrain_heights, _terrain_cols, _terrain_rows, _terrain_step,
+		_walkability, _terrain_p50, _terrain_p90, _max_terrain_height
+	)
+	if _stream_terrain():
+		_chunks.build_near_and_queue(_look_at_xz)
+	else:
+		_chunks.build_all()
+	_bind_fog_material()
+	print("TEST_TERRAIN_CHUNKS: built=%d total=%d streamed=%s map=%s" % [
+		_chunks.built_count(), _chunks.total_count(), _stream_terrain(), MapConfig.map_size
+	])
+
+func _pump_terrain_chunks() -> void:
+	if _chunks == null or not _chunks.streaming:
+		return
+	_chunks.note_camera(_look_at_xz)
+	_chunks.pump(_TerrainChunks.BUILDS_PER_FRAME)
+	if _chunks.props_dirty:
+		_chunks.props_dirty = false
+		_apply_foliage_lod()
+
+func _apply_foliage_lod() -> void:
+	if _chunks == null:
+		return
+	var foliage := get_node_or_null("Foliage")
+	if foliage == null:
+		return
+	for child in foliage.get_children():
+		if child is Node3D:
+			_chunks.apply_prop(child)
+
+func ground_chunk_meshes() -> Array:
+	var out: Array = []
+	var ground := get_node_or_null("Ground")
+	if ground == null:
+		return out
+	if ground is MeshInstance3D and ground.mesh != null:
+		out.append(ground)
+	for child in ground.get_children():
+		if child is MeshInstance3D and child.mesh != null:
+			out.append(child)
+	return out
+
 func _ready():
 	_init_offmap_lanes()
 	_look_at_xz = Vector2(MapConfig.width / 2.0, MapConfig.height / 2.0)
-	var ground_collision = get_node_or_null("GroundCollision")
-	if ground_collision is StaticBody3D:
-		ground_collision.collision_layer = 2
-		ground_collision.collision_mask = 0
-	_build_terrain()
+	_clear_ground_collision()
 	_ensure_palisade_textures()
-	add_water()
-	_build_walkability()
-	_build_vegetation()
-	_build_background()
+	_load_map_content()
 	if preview_only:
 		_setup_camera()
 		_add_play_boundary_line()
@@ -839,25 +968,23 @@ func _terrain_vertex_tint_t(
 	return maxf(t, t_absolute)
 
 func _build_terrain() -> void:
+	var t_sample := Time.get_ticks_usec()
 	var w: float = MapConfig.width
 	var h: float = MapConfig.height
 	var step: float = _TERRAIN_STEP
 	var cols: int = int(ceil(w / step)) + 1
 	var rows: int = int(ceil(h / step)) + 1
-	# Sample heights into a flat row-major buffer (one float per grid point).
-	var heights := PackedFloat32Array()
-	heights.resize(cols * rows)
-	for j in range(rows):
-		var z := float(j) * step
-		for i in range(cols):
-			var x := float(i) * step
-			heights[j * cols + i] = MapConfig.sample_height(x, z)
+	var heights := MapConfig.build_height_grid(step, cols, rows)
+	_log_load_ms("sample", t_sample)
 	_terrain_heights = heights
 	_terrain_cols = cols
 	_terrain_rows = rows
 	_terrain_step = step
 	_sync_height_grids()
-	_upload_terrain_mesh(true)
+	_recompute_max_terrain_height()
+	var percentiles := _terrain_percentiles(heights)
+	_terrain_p50 = percentiles.x
+	_terrain_p90 = percentiles.y
 	print("TEST_TERRAIN_BUILT: %dx%d samples, step=%d, %d hills, %d ridges, %d spline_ridges, %d plateaus, %d plateau_polygons, %d valleys, %d craters, %d valley_polygons" % [
 		cols, rows, int(step), MapConfig._hills.size(), MapConfig._ridges.size(),
 		MapConfig._spline_ridges.size(), MapConfig._plateaus.size(), MapConfig._plateau_polygons.size(),
@@ -871,85 +998,46 @@ func _sync_height_grids() -> void:
 	if _sim != null:
 		_sim.set_height_grid(_terrain_heights, _terrain_cols, _terrain_rows, _terrain_step)
 
-func _upload_terrain_mesh(configure_lighting: bool) -> void:
-	var heights := _terrain_heights
-	var cols := _terrain_cols
-	var rows := _terrain_rows
-	var step := _terrain_step
-	var verts := PackedVector3Array()
-	var norms := PackedVector3Array()
-	var uvs := PackedVector2Array()
-	var indices := PackedInt32Array()
-	verts.resize(cols * rows)
-	norms.resize(cols * rows)
-	uvs.resize(cols * rows)
-	for j in range(rows):
-		for i in range(cols):
-			var x := float(i) * step
-			var z := float(j) * step
-			var y := heights[j * cols + i]
-			verts[j * cols + i] = Vector3(x, y, z)
-			uvs[j * cols + i] = Vector2(float(i) / float(maxi(cols - 1, 1)), float(j) / float(maxi(rows - 1, 1)))
-			var i0: int = max(i - 1, 0)
-			var i1: int = min(i + 1, cols - 1)
-			var j0: int = max(j - 1, 0)
-			var j1: int = min(j + 1, rows - 1)
-			var dhdx: float = (heights[j * cols + i1] - heights[j * cols + i0]) / max(float(i1 - i0) * step, 1.0)
-			var dhdz: float = (heights[j1 * cols + i] - heights[j0 * cols + i]) / max(float(j1 - j0) * step, 1.0)
-			norms[j * cols + i] = Vector3(-dhdx, 1.0, -dhdz).normalized()
-	var height_stats: Dictionary = _terrain_height_stats(heights)
-	var max_h: float = height_stats.max_h
-	var p50: float = height_stats.p50
-	var p90: float = height_stats.p90
-	var colors := PackedColorArray()
-	colors.resize(cols * rows)
-	for j in range(rows):
-		for i in range(cols):
-			var y: float = heights[j * cols + i]
-			var t: float = _terrain_vertex_tint_t(
-				y, heights, cols, rows, i, j, max_h, p50, p90
-			)
-			colors[j * cols + i] = _TERRAIN_VALLEY_TINT.lerp(_TERRAIN_PEAK_TINT, t)
-			colors[j * cols + i].a = 1.0
-	for j in range(rows - 1):
-		for i in range(cols - 1):
-			var a: int = j * cols + i
-			var b: int = j * cols + (i + 1)
-			var c: int = (j + 1) * cols + i
-			var d: int = (j + 1) * cols + (i + 1)
-			indices.append(a)
-			indices.append(c)
-			indices.append(b)
-			indices.append(b)
-			indices.append(c)
-			indices.append(d)
-	var arrays := []
-	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = verts
-	arrays[Mesh.ARRAY_NORMAL] = norms
-	arrays[Mesh.ARRAY_TEX_UV] = uvs
-	arrays[Mesh.ARRAY_COLOR] = colors
-	arrays[Mesh.ARRAY_INDEX] = indices
-	var array_mesh := ArrayMesh.new()
-	array_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	var ground := get_node_or_null("Ground")
-	if ground is MeshInstance3D:
-		ground.transform = Transform3D.IDENTITY
-		ground.mesh = array_mesh
-		ground.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
-		ground.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		ground.set_surface_override_material(0, null)
-	var terrain_shape: Shape3D = array_mesh.create_trimesh_shape()
-	var gc := get_node_or_null("GroundCollision")
-	if gc is StaticBody3D:
-		gc.transform = Transform3D.IDENTITY
-		var shape_node := gc.get_node_or_null("CollisionShape3D")
-		if shape_node is CollisionShape3D:
-			shape_node.shape = terrain_shape
-			shape_node.transform = Transform3D.IDENTITY
-	_recompute_max_terrain_height()
-	if configure_lighting:
-		_configure_map_lighting()
+func _terrain_percentiles(heights: PackedFloat32Array) -> Vector2:
+	if heights.is_empty():
+		return Vector2.ZERO
+	var min_h := INF
+	var max_h := -INF
+	for h in heights:
+		min_h = minf(min_h, h)
+		max_h = maxf(max_h, h)
+	if max_h <= min_h:
+		return Vector2(min_h, max_h)
+	var bins := PackedInt32Array()
+	bins.resize(256)
+	var scale := 255.0 / (max_h - min_h)
+	for h in heights:
+		bins[clampi(int((h - min_h) * scale), 0, 255)] += 1
+	var need50 := int(heights.size() * 0.50)
+	var need90 := int(heights.size() * 0.90)
+	var acc := 0
+	var p50 := min_h
+	var p90 := max_h
+	var got50 := false
+	for i in range(256):
+		acc += bins[i]
+		var hv := min_h + (max_h - min_h) * (float(i) + 0.5) / 255.0
+		if not got50 and acc >= need50:
+			p50 = hv
+			got50 = true
+		if acc >= need90:
+			p90 = hv
+			break
+	return Vector2(p50, p90)
+
+func _terrain_vertex_color(i: int, j: int, y: float, p50: float, p90: float, max_h: float) -> Color:
+	var t: float = _terrain_vertex_tint_t(y, _terrain_heights, _terrain_cols, _terrain_rows, i, j, max_h, p50, p90)
+	var color := _TERRAIN_VALLEY_TINT.lerp(_TERRAIN_PEAK_TINT, t)
+	var walkable := true
+	if _walkability != null:
+		walkable = _walkability.is_terrain_walkable_cell(i, j)
+	color.a = 1.0 if walkable else 0.0
+	return color
 
 func _load_ground_texture() -> Texture2D:
 	return _load_image_texture(GROUND_TEXTURE_PATH)
@@ -998,24 +1086,9 @@ func _build_vegetation() -> void:
 		foliage.add_child(anchor)
 	print("TEST_VEGETATION_BUILT: count=%d map=%s" % [anchors.size(), MapConfig.name_])
 
-func _apply_ground_walkability_visual() -> void:
-	var ground := get_node_or_null("Ground")
-	if ground == null or not ground is MeshInstance3D or _walkability == null:
+func _ensure_ground_material() -> void:
+	if _ground_mat != null:
 		return
-	var mesh: Mesh = ground.mesh
-	if mesh == null or mesh.get_surface_count() == 0:
-		return
-	var arrays: Array = mesh.surface_get_arrays(0)
-	var colors: PackedColorArray = arrays[Mesh.ARRAY_COLOR]
-	for j in range(_terrain_rows):
-		for i in range(_terrain_cols):
-			var idx: int = j * _terrain_cols + i
-			if idx >= colors.size():
-				continue
-			colors[idx].a = 1.0 if _walkability.is_terrain_walkable_cell(i, j) else 0.0
-	arrays[Mesh.ARRAY_COLOR] = colors
-	var array_mesh := ArrayMesh.new()
-	array_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	var mat := ShaderMaterial.new()
 	mat.shader = GROUND_WALKABLE_SHADER
 	var grass_tex := _load_ground_texture()
@@ -1024,11 +1097,14 @@ func _apply_ground_walkability_visual() -> void:
 		mat.set_shader_parameter("grass_tex", grass_tex)
 	if steep_tex != null:
 		mat.set_shader_parameter("steep_tex", steep_tex)
-	array_mesh.surface_set_material(0, mat)
 	_ground_mat = mat
 	_bind_fog_material()
-	ground.mesh = array_mesh
-	ground.set_surface_override_material(0, null)
+
+func _apply_ground_walkability_visual() -> void:
+	if _chunks == null:
+		return
+	_ensure_ground_material()
+	_chunks.rebuild_existing()
 
 func _bind_fog_material() -> void:
 	var fog_tex: Texture2D
@@ -1162,13 +1238,9 @@ func rebuild_from_mapconfig() -> void:
 	if bounds:
 		bounds.name = "PlayBoundaryOld"
 		bounds.queue_free()
-	_build_terrain()
-	add_water()
-	_build_walkability()
-	_build_vegetation()
+	_load_map_content()
 	if _fog != null:
 		_apply_fog_to_props()
-	_build_background()
 	_add_play_boundary_line()
 	if _camera != null:
 		_camera.far = _camera_far()
@@ -1187,11 +1259,46 @@ func add_water() -> void:
 		print("TEST_WATER_BUILT: lakes=0 cells=0")
 		_water_basins = []
 		return
-	var params: Dictionary = _WaterBuilder.default_params()
 	var basins: Array = []
+	var cached: Dictionary = _WaterBuilder.load_lakes_cache(
+		MapConfig.map_size,
+		MapConfig.source_path,
+		_terrain_cols,
+		_terrain_rows,
+		_terrain_step,
+		MapConfig.width,
+		MapConfig.height
+	)
+	water_from_cache = bool(cached.get("hit", false))
+	if water_from_cache:
+		basins = cached.lakes
+		print("TEST_WATER_CACHE: hit lakes=%d map=%s" % [basins.size(), MapConfig.map_size])
+	else:
+		basins = _detect_water_basins()
+		_stamp_lake_polygons(basins)
+		_WaterBuilder.save_lakes_cache(MapConfig.map_size, MapConfig.source_path, basins)
+		print("TEST_WATER_CACHE: miss lakes=%d map=%s" % [basins.size(), MapConfig.map_size])
+	_water_basins = basins
+	var total_cells := 0
+	for basin in basins:
+		total_cells += int(basin.get("cell_count", 0))
+	if _dedicated_server():
+		print("TEST_WATER_BUILT: lakes=%d cells=%d" % [basins.size(), total_cells])
+		return
+	var water_tex := _load_image_texture(LAKES_WATER_TEXTURE_PATH)
+	for basin in basins:
+		var mat: StandardMaterial3D = _WaterBuilder.make_water_material(water_tex)
+		var lake_mesh: MeshInstance3D = _WaterBuilder.make_lake_mesh(basin, mat)
+		if lake_mesh.mesh == null:
+			continue
+		water_root.add_child(lake_mesh)
+	print("TEST_WATER_BUILT: lakes=%d cells=%d" % [basins.size(), total_cells])
+
+func _detect_water_basins() -> Array:
+	var params: Dictionary = _WaterBuilder.default_params()
 	var authored: Array = MapConfig.get_lakes()
 	if not authored.is_empty():
-		basins = _WaterBuilder.detect_lakes_from_seeds(
+		return _WaterBuilder.detect_lakes_from_seeds(
 			_terrain_heights,
 			_terrain_cols,
 			_terrain_rows,
@@ -1200,10 +1307,10 @@ func add_water() -> void:
 			MapConfig.height,
 			authored
 		)
-	elif MapConfig.map_size == "XL":
+	if MapConfig.map_size == "XL":
 		params.min_cells = 12
 		params.water_depth = 10.0
-		basins = _WaterBuilder.detect_valley_polygon_lakes(
+		return _WaterBuilder.detect_valley_polygon_lakes(
 			_terrain_heights,
 			_terrain_cols,
 			_terrain_rows,
@@ -1213,27 +1320,24 @@ func add_water() -> void:
 			MapConfig.get_valley_polygons(),
 			params
 		)
-	else:
-		basins = _WaterBuilder.detect_lake_basins(
-			_terrain_heights,
-			_terrain_cols,
-			_terrain_rows,
-			_terrain_step,
-			MapConfig.width,
-			MapConfig.height,
-			params
-		)
-	_water_basins = basins
-	var water_tex := _load_image_texture(LAKES_WATER_TEXTURE_PATH)
-	var total_cells := 0
+	return _WaterBuilder.detect_lake_basins(
+		_terrain_heights,
+		_terrain_cols,
+		_terrain_rows,
+		_terrain_step,
+		MapConfig.width,
+		MapConfig.height,
+		params
+	)
+
+func _stamp_lake_polygons(basins: Array) -> void:
 	for basin in basins:
-		var mat: StandardMaterial3D = _WaterBuilder.make_water_material(water_tex)
-		var lake_mesh: MeshInstance3D = _WaterBuilder.make_lake_mesh(basin, mat)
-		if lake_mesh.mesh == null:
+		if typeof(basin) != TYPE_DICTIONARY:
 			continue
-		water_root.add_child(lake_mesh)
-		total_cells += basin.cell_count
-	print("TEST_WATER_BUILT: lakes=%d cells=%d" % [basins.size(), total_cells])
+		var poly: PackedVector2Array = basin.get("polygon", PackedVector2Array())
+		if poly.size() >= 3:
+			continue
+		basin["polygon"] = _WaterBuilder.build_polygon_from_basin(basin)
 
 func _build_background() -> void:
 	# Painted horizon on every map edge. Each quad stands vertically, bottom
@@ -1701,6 +1805,7 @@ func _preview_camera_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 func _process(delta: float):
+	_pump_terrain_chunks()
 	if preview_only:
 		_preview_camera_process(delta)
 		return
@@ -4739,8 +4844,13 @@ func _apply_built_wall(wall_id: int, owner: int, start: Vector2, end: Vector2) -
 	var length := start.distance_to(end)
 	var count := maxi(int(round(length / _palisade_section_len)), 1)
 	var crest_y := _stamp_wall_heights(start, end)
-	_upload_terrain_mesh(false)
-	_sync_height_grids()
+	_refresh_terrain_heights()
+	var reach := _WallBuilder.reach()
+	if _chunks != null:
+		_chunks.rebuild_region(
+			minf(start.x, end.x) - reach, maxf(start.x, end.x) + reach,
+			minf(start.y, end.y) - reach, maxf(start.y, end.y) + reach
+		)
 	var sections: Array = []
 	for i in range(count):
 		var lips: Dictionary = _WallBuilder.section_lips(start, end, i, _palisade_section_len)

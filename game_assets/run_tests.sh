@@ -60,6 +60,8 @@ run_test test_world3d_horse_speed.gd
 run_test test_server_match.gd
 run_test test_terrain_height_consistency.gd
 run_test_map XL test_terrain_tint.gd
+run_test_map New2 test_large_map_load.gd
+run_test_map Wide test_large_map_load.gd
 run_test test_arrow_trajectory.gd
 run_test test_group_formation_drag.gd
 

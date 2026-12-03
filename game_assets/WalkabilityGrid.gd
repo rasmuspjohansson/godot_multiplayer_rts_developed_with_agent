@@ -179,7 +179,9 @@ func _apply_water_basin(basin: Dictionary) -> void:
 				_walkable[j * _cols + i] = 0
 
 func _apply_water_basin_polygon(basin: Dictionary) -> void:
-	var poly: PackedVector2Array = _WaterBuilder.build_polygon_from_basin(basin)
+	var poly: PackedVector2Array = basin.get("polygon", PackedVector2Array())
+	if poly.size() < 3:
+		poly = _WaterBuilder.build_polygon_from_basin(basin)
 	if poly.size() < 3:
 		return
 	var min_x := INF

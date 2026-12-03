@@ -49,20 +49,19 @@ func _begin():
 		quit(1)
 		return
 
-	var ground: Node = w.get_node_or_null("Ground")
-	if ground == null or not ground is MeshInstance3D:
-		print("TEST_LIGHTING_FAIL: missing Ground MeshInstance3D")
+	var chunks: Array = w.ground_chunk_meshes()
+	if chunks.is_empty():
+		print("TEST_LIGHTING_FAIL: ground has no chunk meshes")
 		quit(1)
 		return
-
-	var mesh: Mesh = ground.mesh
-	if mesh == null or mesh.get_surface_count() == 0:
-		print("TEST_LIGHTING_FAIL: ground has no mesh surface")
-		quit(1)
-		return
-
-	var mat: Material = mesh.surface_get_material(0)
-	if mat == null or not (mat is StandardMaterial3D or mat is ShaderMaterial):
+	var saw_material := false
+	for chunk in chunks:
+		var mesh_node := chunk as MeshInstance3D
+		var mat: Material = mesh_node.material_override
+		if mat is ShaderMaterial or mat is StandardMaterial3D:
+			saw_material = true
+			break
+	if not saw_material:
 		print("TEST_LIGHTING_FAIL: missing ground material")
 		quit(1)
 		return

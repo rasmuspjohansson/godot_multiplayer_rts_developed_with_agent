@@ -327,6 +327,7 @@ static func detect_lakes_from_seeds(
 		var bed: float = heights[sj * cols + si]
 		var surface_y: float = bed + rise
 		var queue: Array = [Vector2i(si, sj)]
+		var queue_head := 0
 		var fill_visited := PackedByteArray()
 		fill_visited.resize(cols * rows)
 		fill_visited[sj * cols + si] = 1
@@ -337,8 +338,9 @@ static func detect_lakes_from_seeds(
 		var min_j := sj
 		var max_j := sj
 		var cell_count := 0
-		while not queue.is_empty():
-			var p: Vector2i = queue.pop_front()
+		while queue_head < queue.size():
+			var p: Vector2i = queue[queue_head]
+			queue_head += 1
 			var idx := p.y * cols + p.x
 			if heights[idx] >= surface_y - SURFACE_CLIP_EPSILON:
 				continue
@@ -481,9 +483,11 @@ static func _basin_has_interior_high_ground(
 				continue
 			var touches_edge := false
 			var queue: Array = [Vector2i(i, j)]
+			var queue_head := 0
 			checked[idx] = 1
-			while not queue.is_empty():
-				var p: Vector2i = queue.pop_front()
+			while queue_head < queue.size():
+				var p: Vector2i = queue[queue_head]
+				queue_head += 1
 				if p.x <= min_i or p.x >= max_i or p.y <= min_j or p.y >= max_j:
 					touches_edge = true
 				for dir in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
@@ -573,10 +577,12 @@ static func _largest_connected_component(
 			var visited_local := PackedByteArray()
 			visited_local.resize(cols * rows)
 			var queue: Array = [Vector2i(i, j)]
+			var queue_head := 0
 			visited_local[start_idx] = 1
 			var component: Array = []
-			while not queue.is_empty():
-				var p: Vector2i = queue.pop_front()
+			while queue_head < queue.size():
+				var p: Vector2i = queue[queue_head]
+				queue_head += 1
 				component.append(p)
 				for dir in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
 					var ni: int = p.x + dir.x
@@ -633,6 +639,7 @@ static func _flood_fill_basin(
 	max_cells: int = 0
 ) -> Dictionary:
 	var queue: Array = [Vector2i(start_i, start_j)]
+	var queue_head := 0
 	var fill_visited := PackedByteArray()
 	fill_visited.resize(cols * rows)
 	fill_visited[start_j * cols + start_i] = 1
@@ -645,10 +652,11 @@ static func _flood_fill_basin(
 	var min_height := heights[start_j * cols + start_i]
 	var cell_count := 0
 	var height_limit := min_height + fill_epsilon
-	while not queue.is_empty():
+	while queue_head < queue.size():
 		if max_cells > 0 and cell_count >= max_cells:
 			break
-		var p: Vector2i = queue.pop_front()
+		var p: Vector2i = queue[queue_head]
+		queue_head += 1
 		var i := p.x
 		var j := p.y
 		var h: float = heights[j * cols + i]
@@ -809,9 +817,167 @@ static func _build_flat_mesh(polygon: PackedVector2Array, surface_y: float) -> A
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	return mesh
 
+const LAKES_CACHE_VERSION := 1
+
+static func _source_stamp(source_path: String) -> Dictionary:
+	var abs := source_path
+	if source_path.begins_with("res://") or source_path.begins_with("user://"):
+		abs = ProjectSettings.globalize_path(source_path)
+	var length := 0
+	var f := FileAccess.open(abs, FileAccess.READ)
+	if f != null:
+		length = f.get_length()
+		f.close()
+	return {
+		"version": LAKES_CACHE_VERSION,
+		"mtime": FileAccess.get_modified_time(abs),
+		"length": length,
+	}
+
+static func _cache_paths(map_name: String) -> PackedStringArray:
+	var res_abs := ProjectSettings.globalize_path("res://maps/lakes/%s.json" % map_name)
+	var user_abs := ProjectSettings.globalize_path("user://maps/lakes/%s.json" % map_name)
+	return PackedStringArray([res_abs, user_abs])
+
+## Returns {hit, lakes}. A hit with an empty list means the map really has no lakes.
+static func load_lakes_cache(
+	map_name: String,
+	source_path: String,
+	cols: int,
+	rows: int,
+	step: float,
+	map_w: float,
+	map_h: float
+) -> Dictionary:
+	var stamp := _source_stamp(source_path)
+	if int(stamp.length) <= 0:
+		return {"hit": false, "lakes": []}
+	for path in _cache_paths(map_name):
+		if not FileAccess.file_exists(path):
+			continue
+		var f := FileAccess.open(path, FileAccess.READ)
+		if f == null:
+			continue
+		var parsed = JSON.parse_string(f.get_as_text())
+		f.close()
+		if typeof(parsed) != TYPE_DICTIONARY:
+			continue
+		if int(parsed.get("version", 0)) != LAKES_CACHE_VERSION:
+			continue
+		if int(parsed.get("mtime", -1)) != int(stamp.mtime):
+			continue
+		if int(parsed.get("length", -1)) != int(stamp.length):
+			continue
+		var lakes: Array = []
+		var raw = parsed.get("lakes", [])
+		if typeof(raw) != TYPE_ARRAY:
+			continue
+		for entry in raw:
+			if typeof(entry) != TYPE_DICTIONARY:
+				continue
+			var points := PackedVector2Array()
+			var pts = entry.get("points", [])
+			if typeof(pts) != TYPE_ARRAY:
+				continue
+			for pt in pts:
+				if typeof(pt) != TYPE_ARRAY or pt.size() < 2:
+					continue
+				points.append(Vector2(float(pt[0]), float(pt[1])))
+			if points.size() < 3:
+				continue
+			lakes.append(basin_from_polygon(
+				points, float(entry.get("surface_y", 0.0)), cols, rows, step, map_w, map_h
+			))
+		return {"hit": true, "lakes": lakes}
+	return {"hit": false, "lakes": []}
+
+static func save_lakes_cache(map_name: String, source_path: String, lakes: Array) -> void:
+	var stamp := _source_stamp(source_path)
+	if int(stamp.length) <= 0:
+		return
+	var stored: Array = []
+	for basin in lakes:
+		if typeof(basin) != TYPE_DICTIONARY:
+			continue
+		var poly: PackedVector2Array = basin.get("polygon", PackedVector2Array())
+		if poly.size() < 3:
+			continue
+		var pts: Array = []
+		for p in poly:
+			pts.append([p.x, p.y])
+		stored.append({
+			"surface_y": float(basin.get("surface_y", 0.0)),
+			"points": pts,
+		})
+	var payload := {
+		"version": LAKES_CACHE_VERSION,
+		"mtime": stamp.mtime,
+		"length": stamp.length,
+		"lakes": stored,
+	}
+	var text := JSON.stringify(payload)
+	for path in _cache_paths(map_name):
+		DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+		var f := FileAccess.open(path, FileAccess.WRITE)
+		if f == null:
+			continue
+		f.store_string(text)
+		f.close()
+		return
+
+static func basin_from_polygon(
+	points: PackedVector2Array,
+	surface_y: float,
+	cols: int,
+	rows: int,
+	step: float,
+	map_w: float,
+	map_h: float
+) -> Dictionary:
+	var min_x := INF
+	var max_x := -INF
+	var min_z := INF
+	var max_z := -INF
+	for p in points:
+		min_x = minf(min_x, p.x)
+		max_x = maxf(max_x, p.x)
+		min_z = minf(min_z, p.y)
+		max_z = maxf(max_z, p.y)
+	var min_i := clampi(int(floor(min_x / step)), 0, cols - 1)
+	var max_i := clampi(int(ceil(max_x / step)), 0, cols - 1)
+	var min_j := clampi(int(floor(min_z / step)), 0, rows - 1)
+	var max_j := clampi(int(ceil(max_z / step)), 0, rows - 1)
+	var mask := PackedByteArray()
+	mask.resize(cols * rows)
+	var cell_count := 0
+	for j in range(min_j, max_j + 1):
+		for i in range(min_i, max_i + 1):
+			if Geometry2D.is_point_in_polygon(Vector2(float(i) * step, float(j) * step), points):
+				mask[j * cols + i] = 1
+				cell_count += 1
+	return {
+		"min_x": min_x,
+		"max_x": max_x,
+		"min_z": min_z,
+		"max_z": max_z,
+		"surface_y": surface_y,
+		"cell_count": cell_count,
+		"min_i": min_i,
+		"max_i": max_i,
+		"min_j": min_j,
+		"max_j": max_j,
+		"mask": mask,
+		"cols": cols,
+		"rows": rows,
+		"step": step,
+		"polygon": points,
+	}
+
 static func make_lake_mesh(basin: Dictionary, material: Material) -> MeshInstance3D:
 	var mesh_instance := MeshInstance3D.new()
-	var polygon: PackedVector2Array = build_polygon_from_basin(basin)
+	var polygon: PackedVector2Array = basin.get("polygon", PackedVector2Array())
+	if polygon.size() < 3:
+		polygon = build_polygon_from_basin(basin)
 	var mesh: ArrayMesh = _build_flat_mesh(polygon, basin.surface_y)
 	if mesh == null:
 		push_warning("WaterBuilder: failed to triangulate lake polygon; skipping")

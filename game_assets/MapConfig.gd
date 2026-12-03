@@ -33,6 +33,8 @@ var vegetation: Dictionary = {}
 var lakes: Array = []
 var props: Array = []
 var _raw: Dictionary = {}
+## Absolute-or-res path of the JSON this config was loaded from. Lake cache uses its mtime.
+var source_path: String = ""
 ## Precomputed hill parameters used ONLY by World._build_terrain() at startup
 ## to generate the ground mesh and collision heightmap. Runtime height queries
 ## must go through World.get_ground_height_at() (physics raycast) so that
@@ -140,6 +142,7 @@ func reload(size_name: String) -> bool:
 		_apply_fallback_player_starts()
 		return false
 	map_size = wanted
+	source_path = path
 	load_from_dict(parsed)
 	print("MapConfig: loaded '%s' from %s (%dx%d, terrain=%s, %d capture_points, %d player_starts, %d start_positions, %d hills, %d ridges, %d spline_ridges, %d plateaus, %d plateau_polygons, %d valleys, %d craters, %d valley_polygons, %d dragons, %d lakes, %d props)" % [
 		name_, path, int(width), int(height), terrain_type, capture_points.size(), player_starts.size(),
@@ -447,6 +450,61 @@ func _precompute_terrain_features() -> void:
 				"sigma": pp_falloff / 6.0,
 				"bounds": _polygon_bounds(pp_points, 5.0 * pp_falloff / 6.0),
 			})
+	_assign_feature_bounds()
+
+## Gaussian tail past this many sigmas is below ~peak * 4e-6, under the height tests' tolerance.
+const _FEATURE_SIGMAS := 5.0
+
+func _disc_bounds(cx: float, cz: float, radius: float) -> Rect2:
+	var r := maxf(radius, 0.0)
+	return Rect2(Vector2(cx - r, cz - r), Vector2(r * 2.0, r * 2.0))
+
+func _assign_feature_bounds() -> void:
+	for hill in _hills:
+		hill["bounds"] = _disc_bounds(hill.cx, hill.cz, hill.sigma * _FEATURE_SIGMAS)
+	for valley in _valleys:
+		valley["bounds"] = _disc_bounds(valley.cx, valley.cz, valley.sigma * _FEATURE_SIGMAS)
+	for crater in _craters:
+		crater["bounds"] = _disc_bounds(crater.cx, crater.cz, crater.sigma * _FEATURE_SIGMAS)
+	for plateau in _plateaus:
+		plateau["bounds"] = _disc_bounds(plateau.cx, plateau.cz, plateau.radius + plateau.sigma * _FEATURE_SIGMAS)
+	for ridge in _ridges:
+		var rect := Rect2(Vector2(ridge.x1, ridge.z1), Vector2.ZERO)
+		rect = rect.expand(Vector2(ridge.x2, ridge.z2))
+		ridge["bounds"] = rect.grow(ridge.sigma * _FEATURE_SIGMAS)
+	for ridge in _spline_ridges:
+		ridge["samples"] = _spline_sample_points(ridge)
+		ridge["bounds"] = _spline_bounds(ridge)
+
+func _spline_sample_points(ridge: Dictionary) -> PackedVector2Array:
+	var points: PackedVector2Array = ridge.points
+	var samples := PackedVector2Array()
+	var count: int = points.size()
+	if count < 2:
+		return samples
+	for seg in range(count - 1):
+		var p0: Vector2 = points[mini(maxi(seg - 1, 0), count - 1)]
+		var p1: Vector2 = points[seg]
+		var p2: Vector2 = points[seg + 1]
+		var p3: Vector2 = points[mini(seg + 2, count - 1)]
+		var start := 0 if seg == 0 else 1
+		for s in range(start, _SPLINE_RIDGE_SAMPLES + 1):
+			var t: float = float(s) / float(_SPLINE_RIDGE_SAMPLES)
+			samples.append(_catmull_rom_point(p0, p1, p2, p3, t))
+	return samples
+
+func _spline_bounds(ridge: Dictionary) -> Rect2:
+	var samples: PackedVector2Array = ridge.samples
+	var rect := Rect2(samples[0], Vector2.ZERO)
+	for sp in samples:
+		rect = rect.expand(sp)
+	return rect.grow(ridge.sigma * _FEATURE_SIGMAS)
+
+func _bounds_hit(feature: Dictionary, x: float, z: float) -> bool:
+	var b = feature.get("bounds", null)
+	if b is Rect2:
+		return (b as Rect2).has_point(Vector2(x, z))
+	return true
 
 func _parse_feature_points(feature: Dictionary) -> PackedVector2Array:
 	var points_raw = feature.get("points", [])
@@ -548,24 +606,19 @@ func _catmull_rom_point(p0: Vector2, p1: Vector2, p2: Vector2, p3: Vector2, t: f
 	)
 
 func _spline_ridge_height_at(x: float, z: float, ridge: Dictionary) -> float:
-	var points: PackedVector2Array = ridge.points
-	if points.size() < 2:
+	var samples: PackedVector2Array = ridge.get("samples", PackedVector2Array())
+	if samples.is_empty():
+		samples = _spline_sample_points(ridge)
+		ridge["samples"] = samples
+	if samples.is_empty():
 		return 0.0
 	var min_dist_sq := INF
-	var count: int = points.size()
-	for seg in range(count - 1):
-		var p0: Vector2 = points[mini(maxi(seg - 1, 0), count - 1)]
-		var p1: Vector2 = points[seg]
-		var p2: Vector2 = points[seg + 1]
-		var p3: Vector2 = points[mini(seg + 2, count - 1)]
-		for step in range(_SPLINE_RIDGE_SAMPLES + 1):
-			var t: float = float(step) / float(_SPLINE_RIDGE_SAMPLES)
-			var sp: Vector2 = _catmull_rom_point(p0, p1, p2, p3, t)
-			var dx: float = x - sp.x
-			var dz: float = z - sp.y
-			var dist_sq: float = dx * dx + dz * dz
-			if dist_sq < min_dist_sq:
-				min_dist_sq = dist_sq
+	for sp in samples:
+		var dx: float = x - sp.x
+		var dz: float = z - sp.y
+		var dist_sq: float = dx * dx + dz * dz
+		if dist_sq < min_dist_sq:
+			min_dist_sq = dist_sq
 	return _gaussian_falloff(min_dist_sq, ridge.sigma, ridge.peak)
 
 ## Analytical max-of-Gaussians ground elevation at (x, z). Used ONLY at terrain
@@ -575,23 +628,88 @@ func _spline_ridge_height_at(x: float, z: float, ridge: Dictionary) -> float:
 func sample_height(x: float, z: float) -> float:
 	var positive := 0.0
 	for hill in _hills:
-		positive = maxf(positive, _hill_height_at(x, z, hill))
+		if _bounds_hit(hill, x, z):
+			positive = maxf(positive, _hill_height_at(x, z, hill))
 	for ridge in _ridges:
-		positive = maxf(positive, _ridge_height_at(x, z, ridge))
+		if _bounds_hit(ridge, x, z):
+			positive = maxf(positive, _ridge_height_at(x, z, ridge))
 	for spline_ridge in _spline_ridges:
-		positive = maxf(positive, _spline_ridge_height_at(x, z, spline_ridge))
+		if _bounds_hit(spline_ridge, x, z):
+			positive = maxf(positive, _spline_ridge_height_at(x, z, spline_ridge))
 	for plateau in _plateaus:
-		positive = maxf(positive, _plateau_height_at(x, z, plateau))
+		if _bounds_hit(plateau, x, z):
+			positive = maxf(positive, _plateau_height_at(x, z, plateau))
 	for plateau in _plateau_polygons:
-		positive = maxf(positive, _polygon_plateau_height_at(x, z, plateau))
+		if _bounds_hit(plateau, x, z):
+			positive = maxf(positive, _polygon_plateau_height_at(x, z, plateau))
 	var carve := 0.0
 	for valley in _valleys:
-		carve = maxf(carve, _valley_depth_at(x, z, valley))
+		if _bounds_hit(valley, x, z):
+			carve = maxf(carve, _valley_depth_at(x, z, valley))
 	for crater in _craters:
-		carve = maxf(carve, _valley_depth_at(x, z, crater))
+		if _bounds_hit(crater, x, z):
+			carve = maxf(carve, _valley_depth_at(x, z, crater))
 	for valley in _valley_polygons:
-		carve = maxf(carve, _polygon_valley_depth_at(x, z, valley))
+		if _bounds_hit(valley, x, z):
+			carve = maxf(carve, _polygon_valley_depth_at(x, z, valley))
 	return maxf(positive, GROUND_HEIGHT) - carve
+
+## Paint each feature onto the cells inside its bounds. Same values as sample_height,
+## without visiting every feature for every cell on a large map.
+func build_height_grid(step: float, cols: int, rows: int) -> PackedFloat32Array:
+	var positive := PackedFloat32Array()
+	var carve := PackedFloat32Array()
+	positive.resize(cols * rows)
+	carve.resize(cols * rows)
+	for hill in _hills:
+		_splat_feature(positive, hill, cols, rows, step, Callable(self, "_hill_height_at"))
+	for ridge in _ridges:
+		_splat_feature(positive, ridge, cols, rows, step, Callable(self, "_ridge_height_at"))
+	for spline_ridge in _spline_ridges:
+		_splat_feature(positive, spline_ridge, cols, rows, step, Callable(self, "_spline_ridge_height_at"))
+	for plateau in _plateaus:
+		_splat_feature(positive, plateau, cols, rows, step, Callable(self, "_plateau_height_at"))
+	for plateau in _plateau_polygons:
+		_splat_feature(positive, plateau, cols, rows, step, Callable(self, "_polygon_plateau_height_at"))
+	for valley in _valleys:
+		_splat_feature(carve, valley, cols, rows, step, Callable(self, "_valley_depth_at"))
+	for crater in _craters:
+		_splat_feature(carve, crater, cols, rows, step, Callable(self, "_valley_depth_at"))
+	for valley in _valley_polygons:
+		_splat_feature(carve, valley, cols, rows, step, Callable(self, "_polygon_valley_depth_at"))
+	var heights := PackedFloat32Array()
+	heights.resize(cols * rows)
+	for idx in range(cols * rows):
+		heights[idx] = maxf(positive[idx], GROUND_HEIGHT) - carve[idx]
+	return heights
+
+func _splat_feature(
+	grid: PackedFloat32Array,
+	feature: Dictionary,
+	cols: int,
+	rows: int,
+	step: float,
+	height_at: Callable
+) -> void:
+	var b = feature.get("bounds", null)
+	var i0 := 0
+	var i1 := cols - 1
+	var j0 := 0
+	var j1 := rows - 1
+	if b is Rect2:
+		var rect := b as Rect2
+		i0 = clampi(int(floor(rect.position.x / step)), 0, cols - 1)
+		i1 = clampi(int(ceil((rect.position.x + rect.size.x) / step)), 0, cols - 1)
+		j0 = clampi(int(floor(rect.position.y / step)), 0, rows - 1)
+		j1 = clampi(int(ceil((rect.position.y + rect.size.y) / step)), 0, rows - 1)
+	for j in range(j0, j1 + 1):
+		var z := float(j) * step
+		for i in range(i0, i1 + 1):
+			var x := float(i) * step
+			if not _bounds_hit(feature, x, z):
+				continue
+			var idx := j * cols + i
+			grid[idx] = maxf(grid[idx], height_at.call(x, z, feature))
 
 func _apply_fallback_player_starts() -> void:
 	# Four corners matching today's hardcoded spawn layout.
