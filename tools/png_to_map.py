@@ -49,7 +49,10 @@ FRAME_PX = 14
 MIN_REGION_PX = 120
 
 DARK_HEIGHT = (62.0, 82.0)
-DARK_FALLOFF = 24.0
+# Sharp enough that the 20-unit grid cannot sample a walkable step from a
+# light plateau (height 30) onto the mountain. A wider rim leaves a shoulder
+# the slope check treats as climbable, which gets worse on large maps.
+DARK_FALLOFF = 8.0
 LIGHT_FLAT_HEIGHT = 30.0
 LIGHT_SMALL_HEIGHT = (14.0, 20.0)
 LIGHT_LARGE_AREA_PX = 6000
@@ -156,12 +159,18 @@ def dark_features(labels, scale, rng):
                 break
             x, z = scale.pt(i, j)
             r_world = r_px * min(scale.sx, scale.sy)
+            height = rng.uniform(95.0, 155.0) * min(1.0, 0.55 + r_px / 60.0)
+            # Width scales with the map, height does not, so on a large map the
+            # same painted peak becomes a walkable ramp onto the plateau. Cap
+            # the width so the steepest part stays above the walk slope limit.
+            s_max = height * math.exp(-0.5) / math.tan(math.radians(50.0))
+            base_width = min(1.8 * r_world, 6.0 * s_max)
             feats.append({
                 "type": "hill",
                 "x": round(x, 1),
                 "y": round(z, 1),
-                "base_width": round(1.8 * r_world, 1),
-                "height": round(rng.uniform(95.0, 155.0) * min(1.0, 0.55 + r_px / 60.0), 1),
+                "base_width": round(base_width, 1),
+                "height": round(height, 1),
             })
             yy, xx = np.ogrid[:avail.shape[0], :avail.shape[1]]
             avail[(xx - i) ** 2 + (yy - j) ** 2 <= (1.3 * r_px) ** 2] = 0

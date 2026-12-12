@@ -4,7 +4,7 @@ extends SceneTree
 const MapConfig := preload("res://MapConfig.gd")
 
 func _init() -> void:
-	var names: Array[String] = ["S", "L", "XL", "Valleys", "New", "New2", "demo"]
+	var names: Array[String] = ["S", "L", "XL", "Valleys", "Map3", "New", "New2", "demo"]
 	var fail := 0
 	for map_name in names:
 		var cfg = MapConfig.new()

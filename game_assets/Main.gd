@@ -125,6 +125,8 @@ func _on_peer_connected(id: int):
 	var lobby = get_node_or_null("UI/Lobby")
 	if lobby and lobby.has_method("broadcast_selected_map"):
 		lobby.broadcast_selected_map()
+	if lobby and lobby.has_method("broadcast_defence_system"):
+		lobby.broadcast_defence_system()
 
 func _on_peer_disconnected(id: int):
 	print("TEST_PEER_DISCONNECT: Peer disconnected: %d" % id)

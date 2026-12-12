@@ -12,11 +12,16 @@ var local_ready := false
 var color_boxes: Array = []
 var _map_option: OptionButton
 var _updating_map_ui := false
+var _defence_group: ButtonGroup
+var _defence_ridge: CheckBox
+var _defence_dig: CheckBox
+var _updating_defence_ui := false
 
 func _ready():
 	if name_edit:
 		name_edit.text = GameState.local_player_name if GameState.local_player_name else "Unknown Player"
 	_build_map_picker()
+	_build_defence_picker()
 	_build_color_boxes()
 	ready_button.pressed.connect(_on_ready_pressed)
 	_update_ui()
@@ -26,8 +31,10 @@ func _ready():
 			GameState.selected_map = MapConfig.map_size
 		print("Lobby: Server waiting for players...")
 		broadcast_selected_map()
+		broadcast_defence_system()
 	else:
 		rpc_id(1, "request_selected_map")
+		rpc_id(1, "request_defence_system")
 
 func _on_ready_pressed():
 	if name_edit:
@@ -214,6 +221,85 @@ func _sync_selected_map(name_str: String) -> void:
 	if ready_button:
 		ready_button.text = "Ready"
 	_refill_map_option()
+
+func _build_defence_picker() -> void:
+	var box: VBoxContainer = $VBoxContainer
+	var at := _map_option.get_index() + 1
+	var label := Label.new()
+	label.text = "Defence:"
+	box.add_child(label)
+	box.move_child(label, at)
+	_defence_group = ButtonGroup.new()
+	_defence_ridge = _make_defence_radio("Palisade on ridge", GameState.DEFENCE_RIDGE)
+	box.add_child(_defence_ridge)
+	box.move_child(_defence_ridge, at + 1)
+	_defence_dig = _make_defence_radio("Palisade and digging", GameState.DEFENCE_DIG)
+	box.add_child(_defence_dig)
+	box.move_child(_defence_dig, at + 2)
+	_sync_defence_buttons()
+
+func _make_defence_radio(text: String, system: int) -> CheckBox:
+	var box := CheckBox.new()
+	box.text = text
+	box.button_group = _defence_group
+	box.toggled.connect(_on_defence_toggled.bind(system))
+	return box
+
+func _on_defence_toggled(on: bool, system: int) -> void:
+	if _updating_defence_ui or not on:
+		return
+	if multiplayer.is_server():
+		_apply_defence_system(system)
+	else:
+		rpc_id(1, "set_defence_system", system)
+
+func _sync_defence_buttons() -> void:
+	if _defence_ridge == null or _defence_dig == null:
+		return
+	_updating_defence_ui = true
+	var digging := GameState.defence_system == GameState.DEFENCE_DIG
+	_defence_dig.button_pressed = digging
+	_defence_ridge.button_pressed = not digging
+	_updating_defence_ui = false
+
+@rpc("any_peer", "reliable")
+func request_defence_system() -> void:
+	if not multiplayer.is_server():
+		return
+	var sid := multiplayer.get_remote_sender_id()
+	rpc_id(sid, "_sync_defence_system", GameState.defence_system)
+
+@rpc("any_peer", "reliable")
+func set_defence_system(system: int) -> void:
+	if not multiplayer.is_server():
+		return
+	_apply_defence_system(system)
+
+func _apply_defence_system(system: int) -> void:
+	if system != GameState.DEFENCE_RIDGE and system != GameState.DEFENCE_DIG:
+		return
+	GameState.defence_system = system
+	for pid in GameState.players:
+		GameState.players[pid]["ready"] = false
+	print("TEST_DEFENCE_SELECTED: %d" % system)
+	broadcast_defence_system()
+	rpc("_sync_players", GameState.players)
+	_update_ui()
+
+func broadcast_defence_system() -> void:
+	if not multiplayer.is_server():
+		return
+	rpc("_sync_defence_system", GameState.defence_system)
+
+@rpc("authority", "call_local", "reliable")
+func _sync_defence_system(system: int) -> void:
+	if system != GameState.DEFENCE_RIDGE and system != GameState.DEFENCE_DIG:
+		return
+	GameState.defence_system = system
+	local_ready = false
+	if ready_button:
+		ready_button.text = "Ready"
+	_sync_defence_buttons()
 
 @rpc("authority", "reliable")
 func _start_match():

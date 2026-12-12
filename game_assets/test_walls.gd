@@ -3,6 +3,7 @@ extends SceneTree
 ## than the back, melee opens a section in 5 seconds, and bows do not.
 
 const _WallBuilder = preload("res://WallBuilder.gd")
+const _DigBuilder = preload("res://DigBuilder.gd")
 
 func _init() -> void:
 	call_deferred("_begin")
@@ -141,6 +142,80 @@ func _begin() -> void:
 			bow_held = true
 	if not bow_held:
 		_fail("a bowman removed a palisade")
+		return
+
+	var plain_start := Vector2(-1, -1)
+	for j in range(6, w._terrain_rows - 10):
+		for i in range(6, w._terrain_cols - 12):
+			var x := float(i) * step
+			var z := float(j) * step
+			if Vector2(x, z).distance_to(spot) < 220.0 or Vector2(x, z).distance_to(start2) < 220.0:
+				continue
+			if not w.is_walkable_at(x, z) or not w.is_walkable_at(x, z + section):
+				continue
+			if not w.is_walkable_at(x + 40.0, z + section * 0.5):
+				continue
+			plain_start = Vector2(x, z)
+			break
+		if plain_start.x >= 0.0:
+			break
+	if plain_start.x < 0.0:
+		_fail("no room for a palisade without a ridge")
+		return
+	var plain_end := plain_start + Vector2(0.0, section)
+	var plain_mid := plain_start.lerp(plain_end, 0.5)
+	var plain_before: float = w._terrain_grid_height_at(plain_mid.x, plain_mid.y)
+	var side_before: float = w._terrain_grid_height_at(plain_mid.x + 40.0, plain_mid.y)
+	w._apply_built_wall(3, 1, plain_start, plain_end, false)
+	if absf(w._terrain_grid_height_at(plain_mid.x, plain_mid.y) - plain_before) > 0.05:
+		_fail("palisade without a ridge raised the ground")
+		return
+	if absf(w._terrain_grid_height_at(plain_mid.x + 40.0, plain_mid.y) - side_before) > 0.05:
+		_fail("palisade without a ridge moved the ground beside it")
+		return
+	var plain = null
+	for wall in w._walls:
+		if int(wall.id) == 3:
+			plain = wall
+	if plain == null:
+		_fail("palisade without a ridge was not stored")
+		return
+	var plain_node: Node3D = plain.sections[0].node
+	if absf(plain_node.position.x - plain_mid.x) > 1.0:
+		_fail("palisade without a ridge is not on the drawn line")
+		return
+	if absf(plain_node.position.y - plain_before) > 0.05:
+		_fail("palisade without a ridge does not sit on the ground")
+		return
+	if plain_node.get_parent().get_node_or_null("SteepFace") != null:
+		_fail("palisade without a ridge built a steep face")
+		return
+	if w.is_walkable_at(plain_mid.x, plain_mid.y):
+		_fail("palisade without a ridge did not block the line")
+		return
+
+	var raised := PackedVector2Array([
+		Vector2(200, 200), Vector2(400, 200), Vector2(400, 400), Vector2(200, 400),
+	])
+	var lowered := PackedVector2Array([
+		Vector2(500, 200), Vector2(900, 200), Vector2(900, 500), Vector2(500, 500),
+	])
+	var dug: Dictionary = _DigBuilder.solve(raised, lowered, w._terrain_cols, w._terrain_rows, w._terrain_step)
+	if not dug.ok:
+		_fail("sample dig should fit, got %s" % str(dug))
+		return
+	var crest_before_dig: float = w._terrain_grid_height_at(300, 300)
+	var pit_before: float = w._terrain_grid_height_at(700, 350)
+	var far_before: float = w._terrain_grid_height_at(80, 80)
+	w._apply_dig(raised, lowered, float(dug.depth), 1)
+	if not is_equal_approx(w._terrain_grid_height_at(300, 300), crest_before_dig + _DigBuilder.SPEARMAN_HEIGHT):
+		_fail("platform did not rise by one spearman")
+		return
+	if w._terrain_grid_height_at(700, 350) >= pit_before - 0.05:
+		_fail("pit did not drop")
+		return
+	if absf(w._terrain_grid_height_at(80, 80) - far_before) > 0.05:
+		_fail("dig moved ground outside both shapes")
 		return
 	print("TEST_WALLS_OK")
 	quit(0)

@@ -25,7 +25,7 @@ The equipment decides the type, checked in this order: Horse+Bow, Bow, Horse, Sp
 | Clubman | none | 100 | 8 | 2 | 22 | normal |
 | Dragon (neutral) | — | 600 | 56 | 10 | 106 | slow |
 
-Fast is 1.4× normal speed and slow is 0.9× (foot `100 × 2/3 / 6`, horse `140/6`, dragon `90/6`). Base stats live in [`game_assets/units.json`](../game_assets/units.json) and are loaded by `UnitSim.stats_for_type` / `speed_for_type`. Situational bonuses live in [`game_assets/bonuses.json`](../game_assets/bonuses.json). Ranged units can shoot while moving. A bowman or horse archer inside the weapon reach of a hostile non-ranged unit does not shoot. That army walks straight away from the attacker until every soldier is out of that reach, plus a gap of 12 units, and then resumes its current order. The order itself is not cancelled. Another ranged unit does not trigger this.
+Fast is 1.4× normal speed and slow is 0.9× (foot `100 × 2/3 / 6`, horse `140/6`, dragon `90/6`). Base stats live in [`game_assets/units.json`](../game_assets/units.json) and are loaded by `UnitSim.stats_for_type` / `speed_for_type`. Situational bonuses live in [`game_assets/bonuses.json`](../game_assets/bonuses.json). Horse archers can shoot while moving. Foot bowmen cannot: they fire only while the formation anchor is standing still, including when an attack-move has paused them. A bowman or horse archer inside the weapon reach of a hostile non-ranged unit does not shoot. That army walks straight away from the attacker until every soldier is out of that reach, plus a gap of 12 units, and then resumes its current order. The order itself is not cancelled. Another ranged unit does not trigger this.
 
 Bonuses, all applied on top of the stored attack or speed:
 
@@ -186,7 +186,7 @@ Example: bow.
 
 Default:
 - Prefer maintaining distance.
-- Can attack while moving if the weapon/system supports it.
+- Do not attack while the formation anchor is moving. On Attack-Move they halt with the formation and shoot, then resume.
 - While a non-ranged enemy is within its own weapon reach, do not shoot. The formation walks directly away from that attacker until every soldier is clear of the reach, then resumes the player's order.
 - On normal Move orders, prioritize reaching the destination once not in a melee swing.
 - On Attack-Move, engage enemies encountered.
@@ -220,7 +220,7 @@ Default:
 | Sword infantry | Continue | Fight | Yes | No |
 | Spear infantry | Continue | Fight | Yes | No |
 | Club infantry | Continue | Fight | Yes | No |
-| Bow infantry | Walk away from melee, then resume | Shoot | Limited | Yes, unless a non-ranged enemy is in reach |
+| Bow infantry | Walk away from melee, then resume | Shoot | Limited | No |
 | Sword cavalry | Continue | Charge/fight | Yes | Usually no |
 | Spear cavalry | Continue | Charge/fight | Yes | Usually no |
 | Club cavalry | Continue | Charge/fight | Yes | Usually no |

@@ -44,6 +44,7 @@ func _init():
 	_test_height_rules()
 	_test_combat_and_rout()
 	_test_archer_melee_flee()
+	_test_foot_bow_holds_fire_while_marching()
 	_test_snapshot_roundtrip()
 	_test_budget()
 	if _fail == 0:
@@ -402,6 +403,42 @@ func _test_archer_melee_flee() -> void:
 	print("TEST_UNIT_SIM_ARCHER_FLEE: bow_x %.1f clear_dist %.1f archer_duel_hp %.1f" % [
 		sim.pos_x[bid], clear_dist, sim2.hp[b.members[0]]
 	])
+
+## A plain move keeps the anchor walking, so a foot bowman in range holds his shot
+## until the order ends. A horse archer on the same march fires while walking.
+func _test_foot_bow_holds_fire_while_marching() -> void:
+	var bow_moving := _march_shots(UnitSim.UnitType.BOWMAN)
+	var horse_moving := _march_shots(UnitSim.UnitType.HORSE_ARCHER)
+	_check(int(bow_moving["while_moving"]) == 0, "bowman shot while marching (%d)" % int(bow_moving["while_moving"]))
+	_check(int(bow_moving["after_stop"]) > 0, "bowman did not shoot after the move ended")
+	_check(int(horse_moving["while_moving"]) > 0, "horse archer did not shoot while marching")
+	print("TEST_UNIT_SIM_MARCH_SHOT: bow_while=%d bow_after=%d horse_while=%d" % [
+		int(bow_moving["while_moving"]), int(bow_moving["after_stop"]), int(horse_moving["while_moving"])
+	])
+
+## March from x=400 to x=430 past a stationary clubman at x=480 (inside bow range, outside melee).
+func _march_shots(archer_type: int) -> Dictionary:
+	var sim = UnitSim.new()
+	sim.setup(null, 1280.0, 720.0, true)
+	var archers = _spawn_army(sim, "Archers", 1, 400.0, 300.0, 1, archer_type, 0.0)
+	var foe = _spawn_army(sim, "Foe", 2, 480.0, 300.0, 1, UnitSim.UnitType.CLUBMAN, PI)
+	_park_army(sim, archers, 400.0, 300.0)
+	_park_army(sim, foe, 480.0, 300.0)
+	sim.speed[foe.members[0]] = 0.0
+	archers.issue_move(Vector2(430.0, 300.0))
+	var while_moving := 0
+	var steps := 0
+	while archers.moving and steps < 400:
+		sim.step(UnitSim.SIM_DT)
+		if sim.arrows.size() > 0:
+			while_moving += 1
+		steps += 1
+	var after_stop := 0
+	for _step in range(40):
+		sim.step(UnitSim.SIM_DT)
+		if sim.arrows.size() > 0:
+			after_stop += 1
+	return {"while_moving": while_moving, "after_stop": after_stop}
 
 func _test_budget() -> void:
 	var sim = UnitSim.new()

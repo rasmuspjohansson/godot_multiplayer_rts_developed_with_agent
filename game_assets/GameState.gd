@@ -32,6 +32,11 @@ var capture_points := {}
 var last_combat_time: float = -999.0
 ## Lobby-selected map name (`S`, `XL`, custom editor maps). CLI `--map=` is the default.
 var selected_map := ""
+## Lobby defence tool. 1 raises a ridge under the palisade. 2 is the default:
+## palisades sit on the current ground, and a dig tool moves earth between two polygons.
+const DEFENCE_RIDGE := 1
+const DEFENCE_DIG := 2
+var defence_system := DEFENCE_DIG
 ## CLI `--stress-units=N`: soldiers per player to spawn (0 = use map defaults).
 var stress_units_per_player: int = 0
 ## Auto-test match cap (seconds). Default 120; overridden by CLI `--match-timeout=N`.

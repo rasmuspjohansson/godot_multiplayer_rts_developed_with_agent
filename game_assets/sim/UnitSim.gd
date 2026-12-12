@@ -200,6 +200,9 @@ var _army_fighting := PackedInt32Array()
 ## Soldiers farther than CATCH_UP_DIST from their slot last tick (cohesion input).
 var _army_straggling := PackedInt32Array()
 var _army_moving := PackedByteArray()
+## 1 when the anchor actually stepped this tick. Stays 0 while paused for contact,
+## even though `moving` is still set. Foot bowmen refuse to shoot when this is set.
+var _army_anchor_moving := PackedByteArray()
 ## Unit heading of each marching army (0 when parked); reference for direction-safe blends.
 var _army_dir_x := PackedFloat32Array()
 var _army_dir_z := PackedFloat32Array()
@@ -538,6 +541,7 @@ func add_army(fc) -> int:
 	_army_fighting.resize(armies.size())
 	_army_straggling.resize(armies.size())
 	_army_moving.resize(armies.size())
+	_army_anchor_moving.resize(armies.size())
 	_army_dir_x.resize(armies.size())
 	_army_dir_z.resize(armies.size())
 	_army_offensive.resize(armies.size())
@@ -996,6 +1000,7 @@ func _step_formations(dt: float) -> void:
 	for ix in range(armies.size()):
 		var a = armies[ix]
 		_army_moving[ix] = 1 if a.moving else 0
+		_army_anchor_moving[ix] = 0
 		_army_attack_order[ix] = 1 if a.order_type == Formation.OrderType.ATTACK else 0
 		_army_offensive[ix] = 1 if (
 			a.order_type == Formation.OrderType.ATTACK
@@ -1065,6 +1070,7 @@ func _step_formations(dt: float) -> void:
 		if ix < _army_was_fleeing.size():
 			_army_was_fleeing[ix] = 1 if fleeing else 0
 		_army_moving[ix] = 1 if a.moving or fleeing else 0
+		_army_anchor_moving[ix] = 1 if moved else 0
 		_army_dir_x[ix] = 0.0
 		_army_dir_z[ix] = 0.0
 		if fleeing:
@@ -1334,6 +1340,7 @@ func _step_units(dt: float) -> void:
 	var mh := map_h
 	var tk := tick
 	var a_moving := _army_moving
+	var a_anchor_moving := _army_anchor_moving
 	var a_dir_x := _army_dir_x
 	var a_dir_z := _army_dir_z
 	var a_off := _army_offensive
@@ -1349,12 +1356,14 @@ func _step_units(dt: float) -> void:
 		var ai: int = army_arr[i]
 		var offensive := false
 		var army_moving := false
+		var anchor_moving := false
 		var attack_order := false
 		var enemy_near := true
 		if ai >= 0:
 			a_alive[ai] += 1
 			offensive = a_off[ai] != 0
 			army_moving = a_moving[ai] != 0
+			anchor_moving = a_anchor_moving[ai] != 0
 			attack_order = a_atk[ai] != 0
 			enemy_near = a_near[ai] != 0
 		var x: float = px_arr[i]
@@ -1451,7 +1460,11 @@ func _step_units(dt: float) -> void:
 		var at: float = atk_t[i] - dt
 		if in_swing and at < 0.0:
 			at = 0.0
-		if in_combat and at <= 0.0 and not in_swing:
+		# Foot bowmen hold their shot while the formation anchor is stepping. Horse
+		# archers (F_HORSE) keep firing on the march. A contact pause does not step
+		# the anchor, so halted foot bowmen still shoot.
+		var foot_marching := ranged and (f & F_HORSE) == 0 and anchor_moving
+		if in_combat and at <= 0.0 and not in_swing and not foot_marching:
 			var tdx2: float = px_arr[t] - x
 			var tdz2: float = pz_arr[t] - z
 			var reach2 := rng * rng

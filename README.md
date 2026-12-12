@@ -36,7 +36,7 @@ You need this repository, Godot 4.6.1 (downloaded by the install script), and th
 ./run_test.sh -h                     # all options
 ```
 
-Available maps (`--map NAME`, default `S`): `S`, `L`, `XL`, `Valleys`, `demo`, `New`, `New2`. Any `game_assets/maps/map_<NAME>.json` works; see [docs/maps.md](docs/maps.md).
+Available maps (`--map NAME`, default `S`): `S`, `L`, `XL`, `Valleys`, `Map3`, `demo`, `New`, `New2`. Any `game_assets/maps/map_<NAME>.json` works; see [docs/maps.md](docs/maps.md).
 
 ## How to play
 

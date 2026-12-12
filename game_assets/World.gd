@@ -89,6 +89,7 @@ const _ArrowProjectile = preload("res://ArrowProjectile.gd")
 const LAKES_WATER_TEXTURE_PATH := "res://images/background/lakes_water.png"
 const _WaterBuilder = preload("res://WaterBuilder.gd")
 const _WallBuilder = preload("res://WallBuilder.gd")
+const _DigBuilder = preload("res://DigBuilder.gd")
 const WALL_STEEP_SHADER := preload("res://shaders/wall_steep.gdshader")
 const CP_STABLES_TEXTURE_PATH := "res://images/background/stable.png"
 const CP_BLACKSMITH_TEXTURE_PATH := "res://images/background/blacksmith2.png"
@@ -135,6 +136,22 @@ var _palisade_front: Texture2D
 var _palisade_back: Texture2D
 var _palisade_section_len := 60.0
 var _wall_steep_mats: Array = []
+## Dig tool (defence system 2). One radio is active; the other polygon stays drawn.
+const DIG_CLOSE_RADIUS := 18.0
+const DIG_LINE_LIFT := 0.4
+var _dig_placing := false
+var _dig_raise := true
+var _raise_pts := PackedVector2Array()
+var _lower_pts := PackedVector2Array()
+var _raise_closed := false
+var _lower_closed := false
+var _dig_cursor := Vector2.ZERO
+var _dig_have_cursor := false
+var _dig_tools: VBoxContainer
+var _dig_radio_group: ButtonGroup
+var _dig_start_btn: Button
+var _dig_raise_lines: MeshInstance3D
+var _dig_lower_lines: MeshInstance3D
 
 var _camera: Camera3D
 var _camera_pivot: Node3D
@@ -2195,11 +2212,7 @@ func _build_draft_controls(panel: PanelContainer) -> void:
 	_draft_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_draft_status.custom_minimum_size = Vector2(240, 0)
 	vbox.add_child(_draft_status)
-	var wall_btn := Button.new()
-	wall_btn.name = "CreateWallBtn"
-	wall_btn.text = "Create wall"
-	wall_btn.pressed.connect(_on_create_wall_pressed)
-	vbox.add_child(wall_btn)
+	_add_defence_controls(vbox)
 
 func _on_draft_create_pressed(horse_cb: CheckBox, spear_cb: CheckBox, bow_cb: CheckBox, armour_cb: CheckBox, sword_cb: CheckBox, long_spear_cb: CheckBox, shield_cb: CheckBox):
 	var count := DEFAULT_SOLDIERS_PER_ARMY
@@ -3979,6 +3992,8 @@ func _commit_group_formation_line_3d(line_start: Vector2, line_end: Vector2):
 	rpc_id(1, "_server_order_move", ids, dests, facings, widths, _is_attack_move_mode())
 
 func _handle_world3d_mouse_extended(event: InputEvent):
+	if _dig_placing and _handle_dig_input(event):
+		return
 	if _wall_placing and _handle_wall_place_input(event):
 		return
 	var my_id := multiplayer.get_unique_id()
@@ -4056,9 +4071,16 @@ func _handle_world3d_mouse_extended(event: InputEvent):
 				_update_formation_ghosts_3d(_rmb_press_ground, cur)
 
 func _handle_key(event: InputEventKey):
-	if _wall_placing and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
-		_cancel_wall_place()
-		return
+	if event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
+		if _wall_placing:
+			_cancel_wall_place()
+			return
+		if _dig_placing:
+			_dig_placing = false
+			_dig_have_cursor = false
+			_refresh_dig_lines()
+			_refresh_dig_status()
+			return
 	if event is InputEventKey and event.pressed and not event.echo:
 		if _selection_bar != null:
 			if event.keycode == KEY_M:
@@ -4566,13 +4588,97 @@ func get_my_armies() -> Array:
 	return result
 
 
+func _palisade_on_ridge() -> bool:
+	return GameState.defence_system != GameState.DEFENCE_DIG
+
+func _fence_lips(start: Vector2, end: Vector2, index: int, with_ridge: bool) -> Dictionary:
+	var lips: Dictionary = _WallBuilder.section_lips(start, end, index, _palisade_section_len)
+	if with_ridge:
+		return lips
+	var a: Vector2 = lips.a
+	var b: Vector2 = lips.b
+	return {
+		"a": a,
+		"b": b,
+		"lip_a": a,
+		"lip_b": b,
+		"mid": (a + b) * 0.5,
+		"front": lips.front,
+	}
+
+func _add_defence_controls(vbox: VBoxContainer) -> void:
+	if _palisade_on_ridge():
+		var wall_btn := Button.new()
+		wall_btn.name = "CreateWallBtn"
+		wall_btn.text = "Create wall"
+		wall_btn.pressed.connect(_on_create_wall_pressed)
+		vbox.add_child(wall_btn)
+		return
+	var dig_btn := Button.new()
+	dig_btn.name = "DigBtn"
+	dig_btn.text = "Dig"
+	dig_btn.pressed.connect(_on_dig_pressed)
+	vbox.add_child(dig_btn)
+	var palisade_btn := Button.new()
+	palisade_btn.name = "CreateWallBtn"
+	palisade_btn.text = "Build palisade"
+	palisade_btn.pressed.connect(_on_create_wall_pressed)
+	vbox.add_child(palisade_btn)
+	_dig_tools = VBoxContainer.new()
+	_dig_tools.name = "DigTools"
+	_dig_tools.visible = false
+	_dig_radio_group = ButtonGroup.new()
+	var raise_radio := CheckBox.new()
+	raise_radio.text = "Raise ground"
+	raise_radio.button_group = _dig_radio_group
+	raise_radio.button_pressed = true
+	raise_radio.toggled.connect(_on_dig_raise_toggled)
+	_dig_tools.add_child(raise_radio)
+	var lower_radio := CheckBox.new()
+	lower_radio.text = "Lower ground"
+	lower_radio.button_group = _dig_radio_group
+	lower_radio.toggled.connect(_on_dig_lower_toggled)
+	_dig_tools.add_child(lower_radio)
+	_dig_start_btn = Button.new()
+	_dig_start_btn.text = "Start digging"
+	_dig_start_btn.disabled = true
+	_dig_start_btn.pressed.connect(_on_start_digging_pressed)
+	_dig_tools.add_child(_dig_start_btn)
+	vbox.add_child(_dig_tools)
+
+func _on_dig_pressed() -> void:
+	_cancel_wall_place()
+	_dig_placing = true
+	if _dig_tools != null:
+		_dig_tools.visible = true
+	_refresh_dig_lines()
+	_refresh_dig_status()
+
+func _on_dig_raise_toggled(on: bool) -> void:
+	if not on:
+		return
+	_dig_raise = true
+	_refresh_dig_lines()
+	_refresh_dig_status()
+
+func _on_dig_lower_toggled(on: bool) -> void:
+	if not on:
+		return
+	_dig_raise = false
+	_refresh_dig_lines()
+	_refresh_dig_status()
+
 func _on_create_wall_pressed() -> void:
+	_dig_placing = false
+	_dig_have_cursor = false
+	_refresh_dig_lines()
 	_ensure_palisade_textures()
 	_wall_placing = true
 	_wall_have_start = false
 	_clear_wall_preview()
 	if _draft_status != null:
-		_draft_status.text = "Click the start of the wall. Right-click cancels."
+		var noun := "wall" if _palisade_on_ridge() else "palisade"
+		_draft_status.text = "Click the start of the %s. Right-click cancels." % noun
 
 func _cancel_wall_place() -> void:
 	_wall_placing = false
@@ -4603,9 +4709,10 @@ func _handle_wall_place_input(event: InputEvent) -> bool:
 			_wall_have_start = true
 			_wall_start = xz
 			if _draft_status != null:
-				_draft_status.text = "Click the end of the wall."
+				var noun := "wall" if _palisade_on_ridge() else "palisade"
+				_draft_status.text = "Click the end of the %s." % noun
 			return true
-		rpc_id(1, "request_build_wall", _wall_start.x, _wall_start.y, xz.x, xz.y)
+		rpc_id(1, "request_build_wall", _wall_start.x, _wall_start.y, xz.x, xz.y, _palisade_on_ridge())
 		_cancel_wall_place()
 		return true
 	if event is InputEventMouseMotion and _wall_have_start:
@@ -4636,8 +4743,9 @@ func _update_wall_preview(aim: Vector2) -> void:
 		add_child(_wall_preview)
 	var start: Vector2 = planned.start
 	var end: Vector2 = planned.end
+	var on_ridge := _palisade_on_ridge()
 	for i in range(int(planned.count)):
-		var lips: Dictionary = _WallBuilder.section_lips(start, end, i, _palisade_section_len)
+		var lips: Dictionary = _fence_lips(start, end, i, on_ridge)
 		_wall_preview.add_child(_make_section_node(lips, 0.55))
 	if _draft_status != null:
 		_draft_status.text = "Sections: %d. One stone each. Click to build." % int(planned.count)
@@ -4839,21 +4947,23 @@ func _build_steep_overlay(start: Vector2, end: Vector2, crest_y: float) -> MeshI
 	_bind_fog_material()
 	return inst
 
-func _apply_built_wall(wall_id: int, owner: int, start: Vector2, end: Vector2) -> void:
+func _apply_built_wall(wall_id: int, owner: int, start: Vector2, end: Vector2, with_ridge: bool = true) -> void:
 	_ensure_palisade_textures()
 	var length := start.distance_to(end)
 	var count := maxi(int(round(length / _palisade_section_len)), 1)
-	var crest_y := _stamp_wall_heights(start, end)
-	_refresh_terrain_heights()
-	var reach := _WallBuilder.reach()
-	if _chunks != null:
-		_chunks.rebuild_region(
-			minf(start.x, end.x) - reach, maxf(start.x, end.x) + reach,
-			minf(start.y, end.y) - reach, maxf(start.y, end.y) + reach
-		)
+	var crest_y := -1.0
+	if with_ridge:
+		crest_y = _stamp_wall_heights(start, end)
+		_refresh_terrain_heights()
+		var reach := _WallBuilder.reach()
+		if _chunks != null:
+			_chunks.rebuild_region(
+				minf(start.x, end.x) - reach, maxf(start.x, end.x) + reach,
+				minf(start.y, end.y) - reach, maxf(start.y, end.y) + reach
+			)
 	var sections: Array = []
 	for i in range(count):
-		var lips: Dictionary = _WallBuilder.section_lips(start, end, i, _palisade_section_len)
+		var lips: Dictionary = _fence_lips(start, end, i, with_ridge)
 		sections.append({
 			"index": i,
 			"alive": true,
@@ -4875,12 +4985,13 @@ func _apply_built_wall(wall_id: int, owner: int, start: Vector2, end: Vector2) -
 	var anchor := Node3D.new()
 	anchor.name = "Wall_%d" % wall_id
 	root.add_child(anchor)
-	var steep := _build_steep_overlay(start, end, crest_y)
-	if steep != null:
-		anchor.add_child(steep)
+	if with_ridge:
+		var steep := _build_steep_overlay(start, end, crest_y)
+		if steep != null:
+			anchor.add_child(steep)
 	for sec in sections:
-		var lips: Dictionary = _WallBuilder.section_lips(start, end, int(sec.index), _palisade_section_len)
-		var node := _make_section_node(lips, 1.0, crest_y)
+		var lips: Dictionary = _fence_lips(start, end, int(sec.index), with_ridge)
+		var node := _make_section_node(lips, 1.0, crest_y if with_ridge else -1.0)
 		node.name = "Section_%d" % int(sec.index)
 		anchor.add_child(node)
 		sec.node = node
@@ -4939,7 +5050,7 @@ func _advance_wall_sections(delta: float) -> void:
 			rpc("_client_remove_wall_section", int(pair[0]), int(pair[1]))
 
 @rpc("any_peer", "reliable")
-func request_build_wall(x1: float, z1: float, x2: float, z2: float) -> void:
+func request_build_wall(x1: float, z1: float, x2: float, z2: float, with_ridge: bool = true) -> void:
 	if not multiplayer.is_server() or game_over:
 		return
 	var sender := multiplayer.get_remote_sender_id()
@@ -4963,15 +5074,17 @@ func request_build_wall(x1: float, z1: float, x2: float, z2: float) -> void:
 	GameState.resources[sender]["stones"] = stones - int(planned.count)
 	_sync_capture_state()
 	_next_wall_id += 1
+	# The lobby choice decides the ridge. A client cannot raise ground in the dig system.
+	with_ridge = GameState.defence_system != GameState.DEFENCE_DIG
 	print("TEST_WALL_PAID: pid=%d stones=%d sections=%d" % [sender, stones - int(planned.count), int(planned.count)])
-	_apply_built_wall(_next_wall_id, sender, start, end)
-	rpc("_client_add_wall", _next_wall_id, sender, start.x, start.y, end.x, end.y)
+	_apply_built_wall(_next_wall_id, sender, start, end, with_ridge)
+	rpc("_client_add_wall", _next_wall_id, sender, start.x, start.y, end.x, end.y, with_ridge)
 
 @rpc("authority", "reliable")
-func _client_add_wall(wall_id: int, owner: int, x1: float, z1: float, x2: float, z2: float) -> void:
+func _client_add_wall(wall_id: int, owner: int, x1: float, z1: float, x2: float, z2: float, with_ridge: bool = true) -> void:
 	if multiplayer.is_server():
 		return
-	_apply_built_wall(wall_id, owner, Vector2(x1, z1), Vector2(x2, z2))
+	_apply_built_wall(wall_id, owner, Vector2(x1, z1), Vector2(x2, z2), with_ridge)
 
 @rpc("authority", "reliable")
 func _client_remove_wall_section(wall_id: int, index: int) -> void:
@@ -4983,3 +5096,233 @@ func _client_remove_wall_section(wall_id: int, index: int) -> void:
 func _client_wall_failed(reason: String) -> void:
 	if _draft_status != null:
 		_draft_status.text = reason
+
+func _handle_dig_input(event: InputEvent) -> bool:
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index != MOUSE_BUTTON_LEFT and mb.button_index != MOUSE_BUTTON_RIGHT:
+			return false
+		if not mb.pressed:
+			return true
+		if mb.button_index == MOUSE_BUTTON_RIGHT:
+			_dig_undo_point()
+			return true
+		var hit := _raycast_ground_at_screen(mb.position)
+		if hit == Vector3.ZERO:
+			return true
+		_dig_add_point(Vector2(hit.x, hit.z))
+		return true
+	if event is InputEventMouseMotion:
+		var mm := event as InputEventMouseMotion
+		var aim := _raycast_ground_at_screen(mm.position)
+		if aim != Vector3.ZERO:
+			_dig_cursor = Vector2(aim.x, aim.z)
+			_dig_have_cursor = true
+			_refresh_dig_lines()
+		return true
+	return false
+
+func _dig_add_point(point: Vector2) -> void:
+	if _dig_raise:
+		if _raise_closed:
+			return
+		if _raise_pts.size() >= 3 and point.distance_to(_raise_pts[0]) <= DIG_CLOSE_RADIUS:
+			_raise_closed = true
+		else:
+			_raise_pts.append(point)
+	else:
+		if _lower_closed:
+			return
+		if _lower_pts.size() >= 3 and point.distance_to(_lower_pts[0]) <= DIG_CLOSE_RADIUS:
+			_lower_closed = true
+		else:
+			_lower_pts.append(point)
+	_refresh_dig_lines()
+	_refresh_dig_status()
+
+func _dig_undo_point() -> void:
+	if _dig_raise:
+		if _raise_closed:
+			_raise_closed = false
+		elif _raise_pts.size() > 0:
+			_raise_pts.resize(_raise_pts.size() - 1)
+	else:
+		if _lower_closed:
+			_lower_closed = false
+		elif _lower_pts.size() > 0:
+			_lower_pts.resize(_lower_pts.size() - 1)
+	_refresh_dig_lines()
+	_refresh_dig_status()
+
+func _refresh_dig_status() -> void:
+	var both := _raise_closed and _lower_closed and _raise_pts.size() >= 3 and _lower_pts.size() >= 3
+	var solved := {"ok": false, "reason": "The pit is too small."}
+	if both and _terrain_cols >= 2 and _terrain_rows >= 2:
+		solved = _DigBuilder.solve(_raise_pts, _lower_pts, _terrain_cols, _terrain_rows, _terrain_step)
+	if _dig_start_btn != null:
+		_dig_start_btn.disabled = not bool(solved.get("ok", false))
+	if _draft_status == null or _wall_placing:
+		return
+	if both and not bool(solved.get("ok", false)):
+		_draft_status.text = "The pit is too small."
+		return
+	if both:
+		_draft_status.text = "Start digging."
+		return
+	if not _dig_placing:
+		return
+	var closed := _raise_closed if _dig_raise else _lower_closed
+	if closed:
+		_draft_status.text = "Shape closed. Right-click reopens it."
+	else:
+		_draft_status.text = "Click to add a point. Click the first point to close. Right-click removes the last point."
+
+func _on_start_digging_pressed() -> void:
+	if _terrain_cols < 2 or _terrain_rows < 2:
+		return
+	var solved: Dictionary = _DigBuilder.solve(_raise_pts, _lower_pts, _terrain_cols, _terrain_rows, _terrain_step)
+	if not bool(solved.get("ok", false)):
+		if _dig_start_btn != null:
+			_dig_start_btn.disabled = true
+		if _draft_status != null:
+			_draft_status.text = "The pit is too small."
+		return
+	rpc_id(1, "request_dig", _pack_poly(_raise_pts), _pack_poly(_lower_pts))
+
+func _pack_poly(pts: PackedVector2Array) -> PackedFloat32Array:
+	var flat := PackedFloat32Array()
+	flat.resize(pts.size() * 2)
+	for i in range(pts.size()):
+		flat[i * 2] = pts[i].x
+		flat[i * 2 + 1] = pts[i].y
+	return flat
+
+func _unpack_poly(flat: PackedFloat32Array) -> PackedVector2Array:
+	var pts := PackedVector2Array()
+	var n := int(flat.size() / 2)
+	pts.resize(n)
+	for i in range(n):
+		pts[i] = Vector2(flat[i * 2], flat[i * 2 + 1])
+	return pts
+
+func _ensure_dig_lines() -> void:
+	if _dig_raise_lines != null and is_instance_valid(_dig_raise_lines):
+		return
+	_dig_raise_lines = _make_dig_line_node("DigRaise", Color.WHITE)
+	_dig_lower_lines = _make_dig_line_node("DigLower", Color.BLACK)
+
+func _make_dig_line_node(node_name: String, color: Color) -> MeshInstance3D:
+	var inst := MeshInstance3D.new()
+	inst.name = node_name
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = color
+	inst.material_override = mat
+	inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(inst)
+	return inst
+
+func _refresh_dig_lines() -> void:
+	if _raise_pts.is_empty() and _lower_pts.is_empty() and _dig_raise_lines == null:
+		return
+	_ensure_dig_lines()
+	_set_dig_line_mesh(_dig_raise_lines, _raise_pts, _raise_closed, _dig_placing and _dig_raise and not _raise_closed)
+	_set_dig_line_mesh(_dig_lower_lines, _lower_pts, _lower_closed, _dig_placing and not _dig_raise and not _lower_closed)
+
+func _set_dig_line_mesh(inst: MeshInstance3D, pts: PackedVector2Array, closed: bool, rubber: bool) -> void:
+	if inst == null:
+		return
+	var count := pts.size()
+	var rubber_on := rubber and not closed and count >= 1 and _dig_have_cursor
+	if count < 2 and not rubber_on and not (closed and count >= 3):
+		inst.mesh = null
+		return
+	var mesh := ImmediateMesh.new()
+	mesh.surface_begin(Mesh.PRIMITIVE_LINES)
+	for i in range(maxi(count - 1, 0)):
+		mesh.surface_add_vertex(_dig_line_vertex(pts[i]))
+		mesh.surface_add_vertex(_dig_line_vertex(pts[i + 1]))
+	if closed and count >= 3:
+		mesh.surface_add_vertex(_dig_line_vertex(pts[count - 1]))
+		mesh.surface_add_vertex(_dig_line_vertex(pts[0]))
+	if rubber_on:
+		mesh.surface_add_vertex(_dig_line_vertex(pts[count - 1]))
+		mesh.surface_add_vertex(_dig_line_vertex(_dig_cursor))
+	mesh.surface_end()
+	inst.mesh = mesh
+
+func _dig_line_vertex(point: Vector2) -> Vector3:
+	return Vector3(point.x, _terrain_grid_height_at(point.x, point.y) + DIG_LINE_LIFT, point.y)
+
+func _clear_dig_shapes() -> void:
+	_raise_pts = PackedVector2Array()
+	_lower_pts = PackedVector2Array()
+	_raise_closed = false
+	_lower_closed = false
+	_refresh_dig_lines()
+	_refresh_dig_status()
+
+func _dig_rebuild_bounds(raise: PackedVector2Array, lower: PackedVector2Array) -> Dictionary:
+	var min_x := INF
+	var max_x := -INF
+	var min_z := INF
+	var max_z := -INF
+	for poly in [raise, lower]:
+		for point in poly:
+			min_x = minf(min_x, point.x)
+			max_x = maxf(max_x, point.x)
+			min_z = minf(min_z, point.y)
+			max_z = maxf(max_z, point.y)
+	var skirt := _DigBuilder.SPEARMAN_HEIGHT
+	return {
+		"min_x": min_x - skirt,
+		"max_x": max_x + skirt,
+		"min_z": min_z - skirt,
+		"max_z": max_z + skirt,
+	}
+
+func _apply_dig(raise: PackedVector2Array, lower: PackedVector2Array, depth: float, owner: int) -> void:
+	_DigBuilder.apply(_terrain_heights, _terrain_cols, _terrain_rows, _terrain_step, raise, lower, depth)
+	_refresh_terrain_heights()
+	var bounds: Dictionary = _dig_rebuild_bounds(raise, lower)
+	if _chunks != null:
+		_chunks.rebuild_region(bounds.min_x, bounds.max_x, bounds.min_z, bounds.max_z)
+	_rebuild_movement_grid()
+	print("TEST_DIG_APPLIED: depth=%.2f raise=%d lower=%d" % [depth, raise.size(), lower.size()])
+	if owner == multiplayer.get_unique_id():
+		_clear_dig_shapes()
+
+@rpc("any_peer", "reliable")
+func request_dig(raise_xy: PackedFloat32Array, lower_xy: PackedFloat32Array) -> void:
+	if not multiplayer.is_server() or game_over:
+		return
+	var sender := multiplayer.get_remote_sender_id()
+	if sender == 0:
+		sender = 1
+	if sender not in GameState.players:
+		return
+	if GameState.defence_system != GameState.DEFENCE_DIG:
+		rpc_id(sender, "_client_dig_failed", "Digging is not in use.")
+		return
+	var raise := _unpack_poly(raise_xy)
+	var lower := _unpack_poly(lower_xy)
+	var solved: Dictionary = _DigBuilder.solve(raise, lower, _terrain_cols, _terrain_rows, _terrain_step)
+	if not bool(solved.get("ok", false)):
+		rpc_id(sender, "_client_dig_failed", str(solved.get("reason", "The pit is too small.")))
+		return
+	var depth := float(solved.depth)
+	_apply_dig(raise, lower, depth, sender)
+	rpc("_client_apply_dig", raise_xy, lower_xy, depth, sender)
+
+@rpc("authority", "reliable")
+func _client_apply_dig(raise_xy: PackedFloat32Array, lower_xy: PackedFloat32Array, depth: float, owner: int) -> void:
+	if multiplayer.is_server():
+		return
+	_apply_dig(_unpack_poly(raise_xy), _unpack_poly(lower_xy), depth, owner)
+
+@rpc("authority", "reliable")
+func _client_dig_failed(reason: String) -> void:
+	if _draft_status != null:
+		_draft_status.text = reason
+	if _dig_start_btn != null:
+		_dig_start_btn.disabled = true
