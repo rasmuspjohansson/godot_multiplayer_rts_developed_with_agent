@@ -256,7 +256,7 @@ func _test_exact_recipes() -> void:
 	var armoured_bow: Dictionary = UnitSim.stats_for_type(UnitSim.UnitType.ARMORED_BOWMAN)
 	var lance: Dictionary = UnitSim.stats_for_type(UnitSim.UnitType.KNIGHT_LONG_SPEAR)
 	_check(is_equal_approx(float(swordsman["defense"]), 4.0) and is_equal_approx(float(swordsman["attack"]), 13.0), "armored swordsman uses spearman stats with defense 4")
-	_check(is_equal_approx(float(armoured_bow["defense"]), 4.0) and is_equal_approx(float(armoured_bow["speed"]), 10.0), "armored bowman defense 4 and speed 10")
+	_check(is_equal_approx(float(armoured_bow["defense"]), 4.0) and is_equal_approx(float(armoured_bow["speed"]), 100.0 * 2.0 / 3.0 / 6.0), "armored bowman defense 4 and class foot speed")
 	_check(is_equal_approx(float(lance["range"]), 30.0) and bool(lance["horse"]), "long spear knight range 30 and mounted")
 	var sim = UnitSim.new()
 	sim.setup(null, 1280.0, 720.0, true)
@@ -268,8 +268,16 @@ func _test_exact_recipes() -> void:
 	_check(is_equal_approx(_hit_damage(sim, lid, hid), 11.0 - sim.defense[hid]), "long spear knight counts as a spear against horses")
 
 func _test_height_rules() -> void:
-	_check(is_equal_approx(UnitSim.speed_for_type(UnitSim.UnitType.SPEARMAN), 100.0 * 2.0 / 3.0 / 6.0), "foot speed drifted from units.json")
-	_check(is_equal_approx(UnitSim.speed_for_type(UnitSim.UnitType.KNIGHT), 140.0 / 6.0), "horse speed drifted from units.json")
+	var foot_speed := 100.0 * 2.0 / 3.0 / 6.0
+	var horse_speed := 140.0 / 6.0
+	_check(is_equal_approx(UnitSim.speed_for_type(UnitSim.UnitType.SPEARMAN), foot_speed), "foot speed drifted from units.json")
+	_check(is_equal_approx(UnitSim.speed_for_type(UnitSim.UnitType.KNIGHT), horse_speed), "horse speed drifted from units.json")
+	_check(is_equal_approx(UnitSim.speed_for_type(UnitSim.UnitType.SHIELDED_SPEARMAN), foot_speed * 0.9), "shield should slow foot by 10%")
+	_check(is_equal_approx(UnitSim.speed_for_type(UnitSim.UnitType.ARMOURED_SPEARMAN), foot_speed * 0.88), "armour should slow foot by 12%")
+	var horse_both := UnitSim.speed_for_type(UnitSim.UnitType.ARMOURED_KNIGHT_SHIELD)
+	_check(is_equal_approx(horse_both, horse_speed * 0.78), "shield and armour should slow a horse by 22%")
+	_check(horse_both > foot_speed * 1.5, "armoured shielded horse should stay well faster than a bare foot soldier")
+	_check(is_equal_approx(UnitSim.speed_for_type(UnitSim.UnitType.DRAGON), float(UnitSim.stats_for_type(UnitSim.UnitType.DRAGON).speed)), "dragons keep their stored speed")
 	_check(is_equal_approx(UnitSim.slope_speed_multiplier(0.0, 10.0), 1.0), "flat slope should be 1")
 	_check(is_equal_approx(UnitSim.slope_speed_multiplier(1.0, 1.0), 0.75), "45° uphill should be 0.75")
 	_check(is_equal_approx(UnitSim.slope_speed_multiplier(-1.0, 1.0), 1.25), "45° downhill should be 1.25")

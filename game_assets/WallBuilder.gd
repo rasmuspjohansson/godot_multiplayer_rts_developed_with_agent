@@ -79,18 +79,54 @@ static func added_height(point: Vector2, start: Vector2, end: Vector2, ground_y:
 	var target: float = lerpf(ground_y, crest_y, shape)
 	return maxf(0.0, target - ground_y)
 
-## Whole sections from start toward aim, never more than the stone stock.
-static func plan(start: Vector2, aim: Vector2, stones: int, section_len: float) -> Dictionary:
+## Nearest tenth of a stone. A piece never costs less than a tenth.
+static func stone_cost(length: float, section_len: float) -> float:
+	if length <= 0.001 or section_len <= 1.0:
+		return 0.0
+	return maxf(0.1, round(length / section_len * 10.0) / 10.0)
+
+static func snap_stones(value: float) -> float:
+	return maxf(0.0, round(value * 10.0) / 10.0)
+
+## The drag, capped by the stone stock. Pieces are at most one section, so the tail can be short.
+static func plan(start: Vector2, aim: Vector2, stones: float, section_len: float) -> Dictionary:
+	var fail := {"ok": false, "count": 0, "start": start, "end": start, "cost": 0.0, "pieces": []}
 	var delta: Vector2 = aim - start
 	var dist: float = delta.length()
-	if stones < 1 or section_len <= 1.0 or dist < 5.0:
-		return {"ok": false, "count": 0, "start": start, "end": start}
-	var count: int = int(floor(dist / section_len + 0.001))
-	if count < 1:
-		count = 1
-	count = mini(count, stones)
-	var end: Vector2 = start + delta / dist * section_len * float(count)
-	return {"ok": true, "count": count, "start": start, "end": end}
+	var budget := snap_stones(stones)
+	if budget < 0.1 or section_len <= 1.0 or dist < 5.0:
+		return fail
+	var build_len := minf(dist, budget * section_len)
+	if build_len < 5.0:
+		return fail
+	var dir: Vector2 = delta / dist
+	var pieces: Array = []
+	var cursor := start
+	var covered := 0.0
+	var total := 0.0
+	while covered + 0.001 < build_len:
+		var piece_len := minf(section_len, build_len - covered)
+		var piece_end := cursor + dir * piece_len
+		var cost := stone_cost(piece_len, section_len)
+		pieces.append({
+			"start": cursor,
+			"end": piece_end,
+			"length": piece_len,
+			"cost": cost,
+		})
+		cursor = piece_end
+		covered += piece_len
+		total += cost
+	if pieces.is_empty():
+		return fail
+	return {
+		"ok": true,
+		"count": pieces.size(),
+		"start": start,
+		"end": cursor,
+		"cost": snap_stones(total),
+		"pieces": pieces,
+	}
 
 static func section_lips(start: Vector2, end: Vector2, index: int, section_len: float) -> Dictionary:
 	var seg: Vector2 = end - start

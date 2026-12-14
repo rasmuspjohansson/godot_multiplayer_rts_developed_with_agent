@@ -133,7 +133,10 @@ func update_display(
 		label_left.text = "Stab:%d Blk:%d Vill:%d Arch:%d" % [stables_count, blacksmith_count, village_count, archery_count]
 	for key in _resource_counts:
 		var count: Label = _resource_counts[key]
-		count.text = str(int(resources.get(key, 0)))
+		if key == "stones":
+			count.text = "%.1f" % float(resources.get(key, 0))
+		else:
+			count.text = str(int(resources.get(key, 0)))
 	if _player_label:
 		_player_label.text = "Player: %s" % player_name
 		_player_label.add_theme_color_override("font_color", player_color)

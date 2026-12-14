@@ -379,8 +379,22 @@ static func unit_type_name(t: int) -> String:
 		UnitType.ARMOURED_HORSE_ARCHER_SHIELD: return "armoured_horse_archer_with_shield"
 		_: return "clubman"
 
+const SHIELD_SPEED_PENALTY := 0.10
+const ARMOUR_SPEED_PENALTY := 0.12
+
+## Class speed from units.json, then shield and armour. Armour costs 1.2 times the shield penalty.
+## Dragons keep the stored speed.
 static func speed_for_type(t: int) -> float:
-	return float(stats_for_type(t).speed)
+	var base := float(stats_for_type(t).speed)
+	if t == UnitType.DRAGON or t == UnitType.DRAGON_2:
+		return base
+	var name := unit_type_name(t)
+	var factor := 1.0
+	if name.find("shield") >= 0:
+		factor -= SHIELD_SPEED_PENALTY
+	if name.find("armour") >= 0 or name.find("armored") >= 0:
+		factor -= ARMOUR_SPEED_PENALTY
+	return base * factor
 
 static func stats_for_type(t: int) -> Dictionary:
 	_ensure_rules()

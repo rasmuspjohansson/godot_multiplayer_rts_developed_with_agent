@@ -25,13 +25,17 @@ func _begin() -> void:
 		_fail("stones missing from RESOURCE_KEYS")
 		return
 	var section := _WallBuilder.section_length(1792.0, 524.0)
-	var one: Dictionary = _WallBuilder.plan(Vector2.ZERO, Vector2(0, 400), 1, section)
-	if int(one.count) != 1 or not is_equal_approx(float(one.end.y), section):
+	var one: Dictionary = _WallBuilder.plan(Vector2.ZERO, Vector2(0, 400), 1.0, section)
+	if int(one.count) != 1 or not is_equal_approx(float(one.end.y), section) or not is_equal_approx(float(one.cost), 1.0):
 		_fail("one stone should build one section, got %s" % str(one))
 		return
-	var several: Dictionary = _WallBuilder.plan(Vector2.ZERO, Vector2(0, section * 2.2), 5, section)
-	if int(several.count) != 2:
-		_fail("drag should stop at whole sections, got %s" % str(several.count))
+	var short: Dictionary = _WallBuilder.plan(Vector2.ZERO, Vector2(0, section * 0.4), 5.0, section)
+	if not short.ok or not is_equal_approx(float(short.cost), 0.4):
+		_fail("a short drag should cost 0.4 stones, got %s" % str(short))
+		return
+	var several: Dictionary = _WallBuilder.plan(Vector2.ZERO, Vector2(0, section * 2.2), 5.0, section)
+	if int(several.count) != 3 or not is_equal_approx(float(several.cost), 2.2):
+		_fail("a 2.2 section drag should keep the short tail, got %s" % str(several))
 		return
 	var crest := _WallBuilder.profile_height(0.0)
 	if not is_equal_approx(_WallBuilder.profile_height(_WallBuilder.FLAT_HALF - 1.0), crest):
@@ -111,6 +115,39 @@ func _begin() -> void:
 		return
 	if not w.is_walkable_at(mid.x + _WallBuilder.FLAT_HALF + 40.0, mid.y):
 		_fail("gentle side should stay walkable")
+		return
+	var lip: Vector2 = w._walls[0].sections[0].lip_a
+	if w._snap_palisade_point(lip + Vector2(10, 0)).distance_to(lip) > 0.01:
+		_fail("click near a fence end should snap to it")
+		return
+	var far := lip + Vector2(80, 0)
+	if w._snap_palisade_point(far).distance_to(far) > 0.01:
+		_fail("a distant click should not snap")
+		return
+	var sec_len: float = w._palisade_section_len
+	var line_start := Vector2(80, 80)
+	var line_end := line_start + Vector2(sec_len * 2.5, 0)
+	var broken: Dictionary = _WallBuilder.plan(line_start, line_end, 10.0, sec_len)
+	if broken.pieces.size() < 3:
+		_fail("expected three pieces to test a skipped middle")
+		return
+	var middle: Dictionary = broken.pieces[1]
+	var mid_point: Vector2 = (middle.start + middle.end) * 0.5
+	var mid_cell: Vector2i = w._walkability.world_to_cell(mid_point.x, mid_point.y)
+	var mid_idx: int = int(mid_cell.y) * int(w._walkability._cols) + int(mid_cell.x)
+	var mid_was: int = int(w._walkability._base[mid_idx])
+	w._walkability._base[mid_idx] = 0
+	var kept: Array = w._kept_wall_pieces(broken.pieces)
+	w._walkability._base[mid_idx] = mid_was
+	if kept.size() != broken.pieces.size() - 1:
+		_fail("blocked middle should be the only skipped piece, kept %d of %d" % [kept.size(), broken.pieces.size()])
+		return
+	var kept_start: Vector2 = kept[0].start
+	var kept_tail: Vector2 = kept[kept.size() - 1].start
+	var head_start: Vector2 = broken.pieces[0].start
+	var tail_start: Vector2 = broken.pieces[broken.pieces.size() - 1].start
+	if kept_start.distance_to(head_start) > 0.01 or kept_tail.distance_to(tail_start) > 0.01:
+		_fail("the ends of a broken line should still be built")
 		return
 
 	w._sim.add_unit(0, mid.x - 18.0, mid.y, 2, -1, 0)

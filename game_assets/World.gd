@@ -136,6 +136,8 @@ var _palisade_front: Texture2D
 var _palisade_back: Texture2D
 var _palisade_section_len := 60.0
 var _wall_steep_mats: Array = []
+## A click this close to a live fence end joins that end.
+const PALISADE_SNAP_RADIUS := 24.0
 ## Dig tool (defence system 2). One radio is active; the other polygon stays drawn.
 const DIG_CLOSE_RADIUS := 18.0
 const DIG_LINE_LIFT := 0.4
@@ -3207,7 +3209,10 @@ func _server_pickup_chests() -> void:
 					GameState.resources[pid] = GameState.default_resources()
 				var keys: Array = GameState.RESOURCE_KEYS
 				var key: String = keys[randi() % keys.size()]
-				GameState.resources[pid][key] = int(GameState.resources[pid].get(key, 0)) + CHEST_LOOT_AMOUNT
+				if key == "stones":
+					GameState.resources[pid][key] = _WallBuilder.snap_stones(float(GameState.resources[pid].get(key, 0)) + float(CHEST_LOOT_AMOUNT))
+				else:
+					GameState.resources[pid][key] = int(GameState.resources[pid].get(key, 0)) + CHEST_LOOT_AMOUNT
 				print("TEST_CHEST_LOOT: %s gave %d %s to pid %d" % [c["id"], CHEST_LOOT_AMOUNT, key, pid])
 				_server_chests.remove_at(i)
 				rpc("_client_remove_chest", str(c["id"]), key)
@@ -4704,7 +4709,7 @@ func _handle_wall_place_input(event: InputEvent) -> bool:
 		var hit := _raycast_ground_at_screen(mb.position)
 		if hit == Vector3.ZERO:
 			return true
-		var xz := Vector2(hit.x, hit.z)
+		var xz := _snap_palisade_point(Vector2(hit.x, hit.z))
 		if not _wall_have_start:
 			_wall_have_start = true
 			_wall_start = xz
@@ -4719,15 +4724,39 @@ func _handle_wall_place_input(event: InputEvent) -> bool:
 		var mm := event as InputEventMouseMotion
 		var aim_hit := _raycast_ground_at_screen(mm.position)
 		if aim_hit != Vector3.ZERO:
-			_update_wall_preview(Vector2(aim_hit.x, aim_hit.z))
+			_update_wall_preview(_snap_palisade_point(Vector2(aim_hit.x, aim_hit.z)))
 		return true
 	return false
 
-func _local_stone_count() -> int:
+func _local_stone_count() -> float:
 	var pid := multiplayer.get_unique_id()
 	if GameState.resources.has(pid):
-		return int(GameState.resources[pid].get("stones", 0))
-	return int(GameState.default_resources().get("stones", 0))
+		return float(GameState.resources[pid].get("stones", 0))
+	return float(GameState.default_resources().get("stones", 0))
+
+func _snap_palisade_point(point: Vector2) -> Vector2:
+	var best := point
+	var best_d := PALISADE_SNAP_RADIUS
+	for wall in _walls:
+		for sec in wall.sections:
+			if not sec.alive:
+				continue
+			for end_point in [sec.lip_a, sec.lip_b]:
+				var end: Vector2 = end_point
+				var dist := point.distance_to(end)
+				if dist < best_d:
+					best_d = dist
+					best = end
+	return best
+
+func _kept_wall_pieces(pieces: Array) -> Array:
+	var kept: Array = []
+	for piece in pieces:
+		var start: Vector2 = piece.start
+		var end: Vector2 = piece.end
+		if _wall_segment_placeable(start, end):
+			kept.append(piece)
+	return kept
 
 func _update_wall_preview(aim: Vector2) -> void:
 	_clear_wall_preview()
@@ -4737,18 +4766,26 @@ func _update_wall_preview(aim: Vector2) -> void:
 		if _draft_status != null:
 			_draft_status.text = "One stone builds one wall section."
 		return
+	var kept: Array = _kept_wall_pieces(planned.pieces)
+	if kept.is_empty():
+		if _draft_status != null:
+			_draft_status.text = "Cannot build a wall there."
+		return
 	if _wall_preview == null:
 		_wall_preview = Node3D.new()
 		_wall_preview.name = "WallPreview"
 		add_child(_wall_preview)
-	var start: Vector2 = planned.start
-	var end: Vector2 = planned.end
 	var on_ridge := _palisade_on_ridge()
-	for i in range(int(planned.count)):
-		var lips: Dictionary = _fence_lips(start, end, i, on_ridge)
-		_wall_preview.add_child(_make_section_node(lips, 0.55))
+	var cost := 0.0
+	for piece in kept:
+		var start: Vector2 = piece.start
+		var end: Vector2 = piece.end
+		var lips: Dictionary = _fence_lips(start, end, 0, on_ridge)
+		var along := clampf(float(piece.length) / _palisade_section_len, 0.05, 1.0)
+		_wall_preview.add_child(_make_section_node(lips, 0.55, -1.0, along))
+		cost += float(piece.cost)
 	if _draft_status != null:
-		_draft_status.text = "Sections: %d. One stone each. Click to build." % int(planned.count)
+		_draft_status.text = "Sections: %d. Stones: %.1f. Click to build." % [kept.size(), _WallBuilder.snap_stones(cost)]
 
 func _ensure_palisade_textures() -> void:
 	if _palisade_front == null:
@@ -4769,7 +4806,7 @@ func _ensure_wall_root() -> Node3D:
 		add_child(_wall_root)
 	return _wall_root
 
-func _make_palisade_sprite(tex: Texture2D, facing: Vector2) -> Sprite3D:
+func _make_palisade_sprite(tex: Texture2D, facing: Vector2, along_scale: float = 1.0) -> Sprite3D:
 	var sprite := Sprite3D.new()
 	sprite.texture = tex
 	sprite.billboard = BaseMaterial3D.BILLBOARD_DISABLED
@@ -4788,21 +4825,22 @@ func _make_palisade_sprite(tex: Texture2D, facing: Vector2) -> Sprite3D:
 	sprite.basis = Basis(x_axis, Vector3.UP, z_axis)
 	sprite.position = z_axis * 0.45
 	sprite.position.y = _WallBuilder.PALISADE_WORLD_HEIGHT * 0.5
+	sprite.scale = Vector3(clampf(along_scale, 0.05, 1.0), 1.0, 1.0)
 	return sprite
 
-func _make_section_node(lips: Dictionary, alpha: float, crest_y: float = -1.0) -> Node3D:
+func _make_section_node(lips: Dictionary, alpha: float, crest_y: float = -1.0, along_scale: float = 1.0) -> Node3D:
 	var mid: Vector2 = lips.mid
 	var ground_y: float = crest_y if crest_y >= 0.0 else _terrain_grid_height_at(mid.x, mid.y)
 	var node := Node3D.new()
 	node.position = Vector3(mid.x, ground_y, mid.y)
 	var front: Vector2 = lips.front
 	if _palisade_front != null:
-		var front_sprite := _make_palisade_sprite(_palisade_front, front)
+		var front_sprite := _make_palisade_sprite(_palisade_front, front, along_scale)
 		front_sprite.name = "Front"
 		front_sprite.modulate.a = alpha
 		node.add_child(front_sprite)
 	if _palisade_back != null:
-		var back_sprite := _make_palisade_sprite(_palisade_back, -front)
+		var back_sprite := _make_palisade_sprite(_palisade_back, -front, along_scale)
 		back_sprite.name = "Back"
 		back_sprite.modulate.a = alpha
 		node.add_child(back_sprite)
@@ -4815,9 +4853,16 @@ func _wall_segment_placeable(start: Vector2, end: Vector2) -> bool:
 		var point: Vector2 = start.lerp(end, float(i) / float(steps))
 		if point.x < 0.0 or point.y < 0.0 or point.x > MapConfig.width or point.y > MapConfig.height:
 			return false
-		if not is_walkable_at(point.x, point.y):
+		# An existing palisade blocks walking, but a new section may meet it.
+		if not _terrain_walkable_at(point.x, point.y):
 			return false
 	return true
+
+func _terrain_walkable_at(x: float, z: float) -> bool:
+	if _walkability == null:
+		return true
+	var cell: Vector2i = _walkability.world_to_cell(x, z)
+	return _walkability.is_terrain_walkable_cell(cell.x, cell.y)
 
 func _wall_sample_bounds(start: Vector2, end: Vector2) -> Dictionary:
 	var reach := _WallBuilder.reach()
@@ -4991,7 +5036,9 @@ func _apply_built_wall(wall_id: int, owner: int, start: Vector2, end: Vector2, w
 			anchor.add_child(steep)
 	for sec in sections:
 		var lips: Dictionary = _fence_lips(start, end, int(sec.index), with_ridge)
-		var node := _make_section_node(lips, 1.0, crest_y if with_ridge else -1.0)
+		var piece_len := minf(_palisade_section_len, length - float(sec.index) * _palisade_section_len)
+		var along := clampf(piece_len / _palisade_section_len, 0.05, 1.0)
+		var node := _make_section_node(lips, 1.0, crest_y if with_ridge else -1.0, along)
 		node.name = "Section_%d" % int(sec.index)
 		anchor.add_child(node)
 		sec.node = node
@@ -5061,24 +5108,31 @@ func request_build_wall(x1: float, z1: float, x2: float, z2: float, with_ridge: 
 	_ensure_palisade_textures()
 	if not GameState.resources.has(sender):
 		GameState.resources[sender] = GameState.default_resources()
-	var stones := int(GameState.resources[sender].get("stones", 0))
+	var stones := float(GameState.resources[sender].get("stones", 0))
 	var planned: Dictionary = _WallBuilder.plan(Vector2(x1, z1), Vector2(x2, z2), stones, _palisade_section_len)
 	if not planned.ok:
 		rpc_id(sender, "_client_wall_failed", "One stone builds one wall section.")
 		return
-	var start: Vector2 = planned.start
-	var end: Vector2 = planned.end
-	if not _wall_segment_placeable(start, end):
+	var kept: Array = _kept_wall_pieces(planned.pieces)
+	if kept.is_empty():
 		rpc_id(sender, "_client_wall_failed", "Cannot build a wall there.")
 		return
-	GameState.resources[sender]["stones"] = stones - int(planned.count)
+	var cost := 0.0
+	for piece in kept:
+		cost += float(piece.cost)
+	cost = _WallBuilder.snap_stones(cost)
+	var left := _WallBuilder.snap_stones(stones - cost)
+	GameState.resources[sender]["stones"] = left
 	_sync_capture_state()
-	_next_wall_id += 1
 	# The lobby choice decides the ridge. A client cannot raise ground in the dig system.
 	with_ridge = GameState.defence_system != GameState.DEFENCE_DIG
-	print("TEST_WALL_PAID: pid=%d stones=%d sections=%d" % [sender, stones - int(planned.count), int(planned.count)])
-	_apply_built_wall(_next_wall_id, sender, start, end, with_ridge)
-	rpc("_client_add_wall", _next_wall_id, sender, start.x, start.y, end.x, end.y, with_ridge)
+	print("TEST_WALL_PAID: pid=%d stones=%.1f sections=%d" % [sender, left, kept.size()])
+	for piece in kept:
+		var start: Vector2 = piece.start
+		var end: Vector2 = piece.end
+		_next_wall_id += 1
+		_apply_built_wall(_next_wall_id, sender, start, end, with_ridge)
+		rpc("_client_add_wall", _next_wall_id, sender, start.x, start.y, end.x, end.y, with_ridge)
 
 @rpc("authority", "reliable")
 func _client_add_wall(wall_id: int, owner: int, x1: float, z1: float, x2: float, z2: float, with_ridge: bool = true) -> void:
