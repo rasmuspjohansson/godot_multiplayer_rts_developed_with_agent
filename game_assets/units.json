@@ -34,9 +34,9 @@
   },
   "bauer_horse_archer": {
     "hp": 200,
-    "attack": 6,
+    "attack": 5.4,
     "defense": 2,
-    "range": 120,
+    "range": 108,
     "speed": 23.333333333333332,
     "radius": 6.5,
     "half_height": 14,
@@ -197,7 +197,7 @@
     "radius": 4.5, "half_height": 11, "ranged": true, "horse": false
   },
   "armoured_horse_archer": {
-    "hp": 200, "attack": 6, "defense": 4, "range": 120, "speed": 23.333333333333332,
+    "hp": 200, "attack": 5.4, "defense": 4, "range": 108, "speed": 23.333333333333332,
     "radius": 6.5, "half_height": 14, "ranged": true, "horse": true
   },
   "armoured_knight": {
@@ -233,7 +233,7 @@
     "radius": 6.5, "half_height": 14, "ranged": false, "horse": true
   },
   "shielded_horse_archer": {
-    "hp": 200, "attack": 6, "defense": 2, "range": 120, "speed": 23.333333333333332,
+    "hp": 200, "attack": 5.4, "defense": 2, "range": 108, "speed": 23.333333333333332,
     "radius": 6.5, "half_height": 14, "ranged": true, "horse": true
   },
   "armoured_mounted_spearman_with_shield": {
@@ -241,7 +241,7 @@
     "radius": 6.5, "half_height": 14, "ranged": false, "horse": true
   },
   "armoured_horse_archer_with_shield": {
-    "hp": 200, "attack": 6, "defense": 4, "range": 120, "speed": 23.333333333333332,
+    "hp": 200, "attack": 5.4, "defense": 4, "range": 108, "speed": 23.333333333333332,
     "radius": 6.5, "half_height": 14, "ranged": true, "horse": true
   }
 }

@@ -194,6 +194,14 @@ func _test_knight_bonuses() -> void:
 	var hid: int = horse.members[0]
 	_check(is_equal_approx(sim.attack[cid], 8.0), "clubman attack should be 8")
 	_check(is_equal_approx(UnitSim.stats_for_type(UnitSim.UnitType.BOWMAN).attack, 6.0), "bowman attack should be 6")
+	var bow_stats: Dictionary = UnitSim.stats_for_type(UnitSim.UnitType.BOWMAN)
+	var horse_stats: Dictionary = UnitSim.stats_for_type(UnitSim.UnitType.HORSE_ARCHER)
+	_check(is_equal_approx(float(horse_stats.attack), float(bow_stats.attack) * 0.9), "horse archer attack should be 10% below a bowman")
+	_check(is_equal_approx(float(horse_stats.range), float(bow_stats.range) * 0.9), "horse archer range should be 10% below a bowman")
+	for horse_type in [UnitSim.UnitType.ARMOURED_HORSE_ARCHER, UnitSim.UnitType.SHIELDED_HORSE_ARCHER, UnitSim.UnitType.ARMOURED_HORSE_ARCHER_SHIELD]:
+		var variant: Dictionary = UnitSim.stats_for_type(horse_type)
+		_check(is_equal_approx(float(variant.attack), float(bow_stats.attack) * 0.9), "horse archer variant attack should be 10% below a bowman")
+		_check(is_equal_approx(float(variant.range), float(bow_stats.range) * 0.9), "horse archer variant range should be 10% below a bowman")
 	var foot := _hit_damage(sim, kid, cid)
 	_check(is_equal_approx(foot, 12.0 - sim.defense[cid]), "knight vs clubman is +2 and no charge when standing")
 	sim._travel_speed[kid] = sim.speed[kid]
@@ -412,17 +420,16 @@ func _test_archer_melee_flee() -> void:
 		sim.pos_x[bid], clear_dist, sim2.hp[b.members[0]]
 	])
 
-## A plain move leaves the fight: foot bowmen and horse archers hold fire until the
-## order ends. After arrival a defensive archer shoots an enemy inside half a bowshot.
+## A plain move keeps the anchor walking, so a foot bowman holds his shot until the
+## order ends. A horse archer on the same march fires while walking.
 func _test_foot_bow_holds_fire_while_marching() -> void:
 	var bow_moving := _march_shots(UnitSim.UnitType.BOWMAN)
 	var horse_moving := _march_shots(UnitSim.UnitType.HORSE_ARCHER)
 	_check(int(bow_moving["while_moving"]) == 0, "bowman shot while marching (%d)" % int(bow_moving["while_moving"]))
 	_check(int(bow_moving["after_stop"]) > 0, "bowman did not shoot after the move ended")
-	_check(int(horse_moving["while_moving"]) == 0, "horse archer kept shooting through a move order (%d)" % int(horse_moving["while_moving"]))
-	_check(int(horse_moving["after_stop"]) > 0, "horse archer did not shoot after the move ended")
-	print("TEST_UNIT_SIM_MARCH_SHOT: bow_while=%d bow_after=%d horse_while=%d horse_after=%d" % [
-		int(bow_moving["while_moving"]), int(bow_moving["after_stop"]), int(horse_moving["while_moving"]), int(horse_moving["after_stop"])
+	_check(int(horse_moving["while_moving"]) > 0, "horse archer did not shoot while marching")
+	print("TEST_UNIT_SIM_MARCH_SHOT: bow_while=%d bow_after=%d horse_while=%d" % [
+		int(bow_moving["while_moving"]), int(bow_moving["after_stop"]), int(horse_moving["while_moving"])
 	])
 
 ## March from x=400 to x=430 past a stationary clubman at x=480 (inside bow range, outside melee).

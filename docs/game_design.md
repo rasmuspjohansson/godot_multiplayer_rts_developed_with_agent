@@ -18,14 +18,14 @@ The equipment decides the type, checked in this order: Horse+Bow, Bow, Horse, Sp
 
 | Type | Equipment | HP | Attack | Defense | Range | Speed |
 |------|-----------|----|--------|---------|-------|-------|
-| Horse archer (`bauer_horse_archer`) | horse + bow | 200 | 6 | 2 | 120 (ranged) | fast |
+| Horse archer (`bauer_horse_archer`) | horse + bow | 200 | 5.4 | 2 | 108 (ranged) | fast |
 | Bowman | bow | 100 | 6 | 2 | 120 (ranged) | normal |
 | Knight | horse + sword | 200 | 10 | 2 | 22 | fast |
 | Spearman | spear | 100 | 13 | 2 | 30 | normal |
 | Clubman | none | 100 | 8 | 2 | 22 | normal |
 | Dragon (neutral) | — | 600 | 56 | 10 | 106 | slow |
 
-Fast is 1.4× normal speed and slow is 0.9× (foot `100 × 2/3 / 6`, horse `140/6`, dragon `90/6`). A shield slows that class speed by 10% and armour by 12%; a horse with both is still well faster than an unequipped foot soldier. Dragons are not slowed. Base stats live in [`game_assets/units.json`](../game_assets/units.json) and are loaded by `UnitSim.stats_for_type` / `speed_for_type`. Situational bonuses live in [`game_assets/bonuses.json`](../game_assets/bonuses.json). Horse archers can shoot while moving. Foot bowmen cannot: they fire only while the formation anchor is standing still, including when an attack-move has paused them. A bowman or horse archer inside the weapon reach of a hostile non-ranged unit does not shoot. That army walks straight away from the attacker until every soldier is out of that reach, plus a gap of 12 units, and then resumes its current order. The order itself is not cancelled. Another ranged unit does not trigger this.
+Fast is 1.4× normal speed and slow is 0.9× (foot `100 × 2/3 / 6`, horse `140/6`, dragon `90/6`). A shield slows that class speed by 10% and armour by 12%; a horse with both is still well faster than an unequipped foot soldier. Dragons are not slowed. Base stats live in [`game_assets/units.json`](../game_assets/units.json) and are loaded by `UnitSim.stats_for_type` / `speed_for_type`. Situational bonuses live in [`game_assets/bonuses.json`](../game_assets/bonuses.json). Horse archers can shoot while moving, including on a plain Move order. A horse archer has 10% less attack and 10% less range than an unmounted bowman. Foot bowmen cannot shoot while moving: they fire only while the formation anchor is standing still, including when an attack-move has paused them. A bowman or horse archer inside the weapon reach of a hostile non-ranged unit does not shoot. That army walks straight away from the attacker until every soldier is out of that reach, plus a gap of 12 units, and then resumes its current order. The order itself is not cancelled. Another ranged unit does not trigger this.
 
 Bonuses, all applied on top of the stored attack or speed:
 
@@ -70,7 +70,7 @@ Bonuses, all applied on top of the stored attack or speed:
 - Attack orders lock onto the commanded target.
 - Aggressive armies with no order are retargeted to the closest enemy army every second (`AGGRESSIVE_TICK_INTERVAL` in `World.gd`).
 - **Bowshot** is the unmounted bowman's attack range (120). Stance distances use that length, not each unit's own weapon reach.
-- **Aggressive:** a standing unit attacks an enemy that comes within bowshot. Non-ranged units walk toward that enemy. Ranged units shoot, and pursue if the enemy moves away. Unmounted units also pursue. A Move order drops the fight and the army goes where it was sent. Horse archers still shoot while moving under aggressive or attack-move.
+- **Aggressive:** a standing unit attacks an enemy that comes within bowshot. Non-ranged units walk toward that enemy. Ranged units shoot, and pursue if the enemy moves away. Unmounted units also pursue. A Move order drops the fight and the army goes where it was sent, except a horse archer, who keeps shooting while riding. Horse archers also shoot while moving under aggressive or attack-move.
 - **Defensive:** a unit attacks only an enemy within half a bowshot.
 - **Passive:** a unit attacks only when the enemy is already inside its own weapon reach, and it does not walk in to get there.
 - **Attack-move:** the army marches until an enemy is within bowshot, then fights as if aggressive. Bowmen stop, shoot, and pursue. Non-ranged units pursue and engage. When no enemy remains in that fight, the march continues.

@@ -1516,7 +1516,9 @@ func _step_units(dt: float) -> void:
 		var x: float = px_arr[i]
 		var z: float = pz_arr[i]
 		var fc = armies[ai] if ai >= 0 else null
-		var leave_fight: bool = fc != null and fc.order_type == Formation.OrderType.MOVE
+		# A plain Move drops the fight, except horse archers, who keep shooting while they ride.
+		var horse_archer := (f & F_RANGED) != 0 and (f & F_HORSE) != 0
+		var leave_fight: bool = fc != null and fc.order_type == Formation.OrderType.MOVE and not horse_archer
 
 		# --- combat target (time-sliced scan; cheap validation every tick) ---
 		var t: int = tgt_arr[i]
@@ -2052,7 +2054,8 @@ func _nearest_melee_attacker(i: int) -> int:
 ## How far this soldier looks for a fight. Bowshot is the unmounted bowman's attack range.
 func _acquire_radius(i: int, fc, ranged: bool, rng: float, offensive: bool, attack_order: bool) -> float:
 	_ensure_rules()
-	if fc != null and fc.order_type == Formation.OrderType.MOVE:
+	var horse_archer := ranged and (flags[i] & F_HORSE) != 0
+	if fc != null and fc.order_type == Formation.OrderType.MOVE and not horse_archer:
 		return 0.0
 	if attack_order:
 		if ranged:
