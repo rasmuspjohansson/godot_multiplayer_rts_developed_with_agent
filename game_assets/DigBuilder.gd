@@ -26,17 +26,28 @@ static func lower_removed(poly: PackedVector2Array, point: Vector2, depth: float
 ## ok is false when even the deepest 45° pit is short.
 static func solve(raise: PackedVector2Array, lower: PackedVector2Array, cols: int, rows: int, step: float) -> Dictionary:
 	var fail := {"ok": false, "depth": 0.0, "raise_volume": 0.0, "lower_volume": 0.0, "reason": "The pit is too small."}
-	if raise.size() < 3 or lower.size() < 3 or cols < 2 or rows < 2 or step <= 0.0:
+	var has_raise := raise.size() >= 3
+	var has_lower := lower.size() >= 3
+	if (not has_raise and not has_lower) or cols < 2 or rows < 2 or step <= 0.0:
 		return fail
 	var cell := step * step
-	var raise_box := _clamp_box(_bounds(raise, SPEARMAN_HEIGHT, step), cols, rows)
 	var raise_volume := 0.0
-	for j in range(int(raise_box.j0), int(raise_box.j1) + 1):
-		var z := float(j) * step
-		for i in range(int(raise_box.i0), int(raise_box.i1) + 1):
-			raise_volume += raise_added(raise, Vector2(float(i) * step, z)) * cell
-	if raise_volume <= 0.0:
-		return fail
+	if has_raise:
+		var raise_box := _clamp_box(_bounds(raise, SPEARMAN_HEIGHT, step), cols, rows)
+		for j in range(int(raise_box.j0), int(raise_box.j1) + 1):
+			var z := float(j) * step
+			for i in range(int(raise_box.i0), int(raise_box.i1) + 1):
+				raise_volume += raise_added(raise, Vector2(float(i) * step, z)) * cell
+		if raise_volume <= 0.0:
+			return fail
+		if not has_lower:
+			return {
+				"ok": true,
+				"depth": 0.0,
+				"raise_volume": raise_volume,
+				"lower_volume": 0.0,
+				"reason": "",
+			}
 	var lower_box := _clamp_box(_bounds(lower, 0.0, step), cols, rows)
 	var dists: PackedFloat32Array = PackedFloat32Array()
 	var max_dist := 0.0
@@ -52,6 +63,15 @@ static func solve(raise: PackedVector2Array, lower: PackedVector2Array, cols: in
 	if dists.is_empty() or max_dist <= 0.001:
 		fail.raise_volume = raise_volume
 		return fail
+	if not has_raise:
+		var depth := minf(SPEARMAN_HEIGHT, max_dist)
+		return {
+			"ok": true,
+			"depth": depth,
+			"raise_volume": 0.0,
+			"lower_volume": _removed_volume(dists, depth, cell),
+			"reason": "",
+		}
 	var cap := _removed_volume(dists, max_dist, cell)
 	if cap + 0.001 < raise_volume:
 		return {"ok": false, "depth": max_dist, "raise_volume": raise_volume, "lower_volume": cap, "reason": "The pit is too small."}
@@ -75,16 +95,17 @@ static func solve(raise: PackedVector2Array, lower: PackedVector2Array, cols: in
 static func apply(heights: PackedFloat32Array, cols: int, rows: int, step: float, raise: PackedVector2Array, lower: PackedVector2Array, depth: float) -> void:
 	if heights.size() < cols * rows or step <= 0.0:
 		return
-	var raise_box := _clamp_box(_bounds(raise, SPEARMAN_HEIGHT, step), cols, rows)
-	for j in range(int(raise_box.j0), int(raise_box.j1) + 1):
-		var z := float(j) * step
-		for i in range(int(raise_box.i0), int(raise_box.i1) + 1):
-			var add := raise_added(raise, Vector2(float(i) * step, z))
-			if add <= 0.0:
-				continue
-			var idx := j * cols + i
-			heights[idx] = heights[idx] + add
-	if depth <= 0.0:
+	if raise.size() >= 3:
+		var raise_box := _clamp_box(_bounds(raise, SPEARMAN_HEIGHT, step), cols, rows)
+		for j in range(int(raise_box.j0), int(raise_box.j1) + 1):
+			var z := float(j) * step
+			for i in range(int(raise_box.i0), int(raise_box.i1) + 1):
+				var add := raise_added(raise, Vector2(float(i) * step, z))
+				if add <= 0.0:
+					continue
+				var idx := j * cols + i
+				heights[idx] = heights[idx] + add
+	if depth <= 0.0 or lower.size() < 3:
 		return
 	var lower_box := _clamp_box(_bounds(lower, 0.0, step), cols, rows)
 	for j in range(int(lower_box.j0), int(lower_box.j1) + 1):

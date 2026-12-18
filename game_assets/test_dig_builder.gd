@@ -62,6 +62,72 @@ func _begin() -> void:
 	if str(short.reason).find("too small") < 0:
 		_fail("refusal should say the pit is too small, got %s" % str(short.reason))
 		return
+	# Single-polygon: raise-only should succeed with depth 0.
+	var raise_only := Dig.solve(_square(40.0, 40.0, 60.0), PackedVector2Array(), 180, 180, 1.0)
+	if not raise_only.ok or not is_equal_approx(float(raise_only.depth), 0.0) or float(raise_only.raise_volume) <= 0.0:
+		_fail("raise-only polygon should succeed with depth 0, got %s" % str(raise_only))
+		return
+	# Single-polygon: lower-only should succeed with spearman depth (capped by pit half-width).
+	var lower_only := Dig.solve(PackedVector2Array(), _square(40.0, 40.0, 80.0), 180, 180, 1.0)
+	if not lower_only.ok or not is_equal_approx(float(lower_only.depth), Dig.SPEARMAN_HEIGHT) or float(lower_only.lower_volume) <= 0.0:
+		_fail("lower-only polygon should succeed with spearman depth, got %s" % str(lower_only))
+		return
+	var lower_only_grid := PackedFloat32Array()
+	lower_only_grid.resize(cols * rows)
+	Dig.apply(lower_only_grid, cols, rows, 1.0, PackedVector2Array(), _square(40.0, 40.0, 80.0), float(lower_only.depth))
+	if not is_equal_approx(lower_only_grid[80 * cols + 80], -Dig.SPEARMAN_HEIGHT):
+		_fail("lower-only apply should lower pit center by %.1f, got %.3f" % [Dig.SPEARMAN_HEIGHT, lower_only_grid[80 * cols + 80]])
+		return
+	# Neither polygon defined should fail.
+	var neither := Dig.solve(PackedVector2Array([Vector2(0, 0), Vector2(10, 0)]), PackedVector2Array(), 180, 180, 1.0)
+	if neither.ok:
+		_fail("dig with fewer than 3 points in both polygons should fail, got %s" % str(neither))
+		return
+	# World dig UI: single unclosed polygon with >= 3 points enables Start digging and auto-closes on click.
+	var world_script = load("res://World.gd")
+	var world = world_script.new()
+	world._terrain_cols = 180
+	world._terrain_rows = 180
+	world._terrain_step = 1.0
+	world._dig_start_btn = Button.new()
+	world._dig_start_btn.disabled = true
+	world._dig_placing = true
+	world._dig_raise = true
+	world._dig_add_point(Vector2(40.0, 40.0))
+	world._dig_add_point(Vector2(100.0, 40.0))
+	if not world._dig_start_btn.disabled:
+		_fail("Start digging should stay disabled with only 2 points")
+		return
+	world._dig_add_point(Vector2(70.0, 100.0))
+	if world._raise_closed:
+		_fail("3rd point away from 1st should not close polygon yet")
+		return
+	if world._dig_start_btn.disabled:
+		_fail("Start digging should be enabled once 3 points are placed in one polygon")
+		return
+	# Auto-close check: calling _on_start_digging_pressed should close the unfinished polygon.
+	world._on_start_digging_pressed()
+	if not world._raise_closed:
+		_fail("clicking Start digging should auto-close an unfinished polygon with >= 3 points")
+		return
+	# Also check lower-only unclosed polygon auto-close.
+	world._raise_pts = PackedVector2Array()
+	world._raise_closed = false
+	world._lower_pts = PackedVector2Array()
+	world._lower_closed = false
+	world._dig_raise = false
+	world._dig_add_point(Vector2(40.0, 40.0))
+	world._dig_add_point(Vector2(120.0, 40.0))
+	world._dig_add_point(Vector2(80.0, 120.0))
+	if world._dig_start_btn.disabled:
+		_fail("Start digging should be enabled with only a lower polygon of 3 points")
+		return
+	world._on_start_digging_pressed()
+	if not world._lower_closed:
+		_fail("clicking Start digging should auto-close an unfinished lower polygon with >= 3 points")
+		return
+	world._dig_start_btn.free()
+	world.free()
 	print("TEST_DIG_BUILDER_DEPTH: deep=%.2f wide=%.2f" % [float(deep.depth), float(wide.depth)])
 	print("TEST_DIG_BUILDER_OK")
 	quit()

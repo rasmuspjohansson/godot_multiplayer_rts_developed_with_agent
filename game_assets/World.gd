@@ -5208,19 +5208,24 @@ func _dig_undo_point() -> void:
 	_refresh_dig_lines()
 	_refresh_dig_status()
 
+func _dig_effective_poly(pts: PackedVector2Array) -> PackedVector2Array:
+	return pts if pts.size() >= 3 else PackedVector2Array()
+
 func _refresh_dig_status() -> void:
-	var both := _raise_closed and _lower_closed and _raise_pts.size() >= 3 and _lower_pts.size() >= 3
+	var raise_poly := _dig_effective_poly(_raise_pts)
+	var lower_poly := _dig_effective_poly(_lower_pts)
+	var has_any := raise_poly.size() >= 3 or lower_poly.size() >= 3
 	var solved := {"ok": false, "reason": "The pit is too small."}
-	if both and _terrain_cols >= 2 and _terrain_rows >= 2:
-		solved = _DigBuilder.solve(_raise_pts, _lower_pts, _terrain_cols, _terrain_rows, _terrain_step)
+	if has_any and _terrain_cols >= 2 and _terrain_rows >= 2:
+		solved = _DigBuilder.solve(raise_poly, lower_poly, _terrain_cols, _terrain_rows, _terrain_step)
 	if _dig_start_btn != null:
 		_dig_start_btn.disabled = not bool(solved.get("ok", false))
 	if _draft_status == null or _wall_placing:
 		return
-	if both and not bool(solved.get("ok", false)):
-		_draft_status.text = "The pit is too small."
+	if has_any and not bool(solved.get("ok", false)):
+		_draft_status.text = str(solved.get("reason", "The pit is too small."))
 		return
-	if both:
+	if has_any and (_raise_closed or raise_poly.is_empty()) and (_lower_closed or lower_poly.is_empty()):
 		_draft_status.text = "Start digging."
 		return
 	if not _dig_placing:
@@ -5228,20 +5233,33 @@ func _refresh_dig_status() -> void:
 	var closed := _raise_closed if _dig_raise else _lower_closed
 	if closed:
 		_draft_status.text = "Shape closed. Right-click reopens it."
+	elif has_any:
+		_draft_status.text = "Click to add a point, click the first point to close, or click Start digging."
 	else:
 		_draft_status.text = "Click to add a point. Click the first point to close. Right-click removes the last point."
 
 func _on_start_digging_pressed() -> void:
 	if _terrain_cols < 2 or _terrain_rows < 2:
 		return
-	var solved: Dictionary = _DigBuilder.solve(_raise_pts, _lower_pts, _terrain_cols, _terrain_rows, _terrain_step)
+	var auto_closed := false
+	if _raise_pts.size() >= 3 and not _raise_closed:
+		_raise_closed = true
+		auto_closed = true
+	if _lower_pts.size() >= 3 and not _lower_closed:
+		_lower_closed = true
+		auto_closed = true
+	if auto_closed:
+		_refresh_dig_lines()
+	var raise_poly := _dig_effective_poly(_raise_pts)
+	var lower_poly := _dig_effective_poly(_lower_pts)
+	var solved: Dictionary = _DigBuilder.solve(raise_poly, lower_poly, _terrain_cols, _terrain_rows, _terrain_step)
 	if not bool(solved.get("ok", false)):
 		if _dig_start_btn != null:
 			_dig_start_btn.disabled = true
 		if _draft_status != null:
-			_draft_status.text = "The pit is too small."
+			_draft_status.text = str(solved.get("reason", "The pit is too small."))
 		return
-	rpc_id(1, "request_dig", _pack_poly(_raise_pts), _pack_poly(_lower_pts))
+	rpc_id(1, "request_dig", _pack_poly(raise_poly), _pack_poly(lower_poly))
 
 func _pack_poly(pts: PackedVector2Array) -> PackedFloat32Array:
 	var flat := PackedFloat32Array()
@@ -5322,6 +5340,8 @@ func _dig_rebuild_bounds(raise: PackedVector2Array, lower: PackedVector2Array) -
 	var min_z := INF
 	var max_z := -INF
 	for poly in [raise, lower]:
+		if poly.size() < 3:
+			continue
 		for point in poly:
 			min_x = minf(min_x, point.x)
 			max_x = maxf(max_x, point.x)
@@ -5358,15 +5378,15 @@ func request_dig(raise_xy: PackedFloat32Array, lower_xy: PackedFloat32Array) -> 
 	if GameState.defence_system != GameState.DEFENCE_DIG:
 		rpc_id(sender, "_client_dig_failed", "Digging is not in use.")
 		return
-	var raise := _unpack_poly(raise_xy)
-	var lower := _unpack_poly(lower_xy)
+	var raise := _dig_effective_poly(_unpack_poly(raise_xy))
+	var lower := _dig_effective_poly(_unpack_poly(lower_xy))
 	var solved: Dictionary = _DigBuilder.solve(raise, lower, _terrain_cols, _terrain_rows, _terrain_step)
 	if not bool(solved.get("ok", false)):
 		rpc_id(sender, "_client_dig_failed", str(solved.get("reason", "The pit is too small.")))
 		return
 	var depth := float(solved.depth)
 	_apply_dig(raise, lower, depth, sender)
-	rpc("_client_apply_dig", raise_xy, lower_xy, depth, sender)
+	rpc("_client_apply_dig", _pack_poly(raise), _pack_poly(lower), depth, sender)
 
 @rpc("authority", "reliable")
 func _client_apply_dig(raise_xy: PackedFloat32Array, lower_xy: PackedFloat32Array, depth: float, owner: int) -> void:
