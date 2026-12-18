@@ -1,8 +1,16 @@
 extends CanvasLayer
 
+signal resource_hovered(key: String, screen_pos: Vector2)
+signal resource_unhovered(key: String)
+signal resource_clicked(key: String, screen_pos: Vector2)
+
+const _InfoTooltip := preload("res://InfoTooltip.gd")
+
 var label_left: Label = null
 var _player_label: Label = null
 var _resource_counts: Dictionary = {}
+var _resource_items: Dictionary = {}
+var _last_resources: Dictionary = {}
 var _menu_button: Button = null
 var _settings_panel: PanelContainer = null
 var _settings_vbox: VBoxContainer = null
@@ -82,24 +90,48 @@ func _ready() -> void:
 	res_box.offset_top = 4
 	res_box.offset_right = 980
 	res_box.offset_bottom = 32
-	res_box.add_theme_constant_override("separation", 8)
+	res_box.add_theme_constant_override("separation", 10)
 	res_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(res_box)
 	for key in GameState.RESOURCE_KEYS:
+		var item := HBoxContainer.new()
+		item.name = "Resource_" + key
+		item.add_theme_constant_override("separation", 4)
+		item.mouse_filter = Control.MOUSE_FILTER_STOP
+		item.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		var info := _InfoTooltip.format_resource_info(key)
+		item.tooltip_text = "%s: %s" % [info["title"], info["body"]]
+		var res_key: String = key
+		item.mouse_entered.connect(func():
+			var rect := item.get_global_rect()
+			resource_hovered.emit(res_key, Vector2(rect.position.x, rect.end.y))
+		)
+		item.mouse_exited.connect(func():
+			resource_unhovered.emit(res_key)
+		)
+		item.gui_input.connect(func(ev: InputEvent):
+			if ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT:
+				var rect := item.get_global_rect()
+				resource_clicked.emit(res_key, Vector2(rect.position.x, rect.end.y))
+				item.accept_event()
+		)
+		res_box.add_child(item)
+		_resource_items[key] = item
 		var icon := TextureRect.new()
 		icon.name = "Icon_" + key
 		icon.custom_minimum_size = Vector2(24, 24)
 		icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 		icon.texture = _load_resource_icon(key)
-		icon.tooltip_text = key
-		res_box.add_child(icon)
+		icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		item.add_child(icon)
 		var count := Label.new()
 		count.name = "Count_" + key
 		count.text = "0"
 		count.add_theme_font_size_override("font_size", 16)
 		count.add_theme_color_override("font_color", Color.WHITE)
-		res_box.add_child(count)
+		count.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		item.add_child(count)
 		_resource_counts[key] = count
 
 	label_left.move_to_front()
@@ -131,6 +163,7 @@ func update_display(
 ) -> void:
 	if label_left:
 		label_left.text = "Stab:%d Blk:%d Vill:%d Arch:%d" % [stables_count, blacksmith_count, village_count, archery_count]
+	_last_resources = resources.duplicate()
 	for key in _resource_counts:
 		var count: Label = _resource_counts[key]
 		if key == "stones":

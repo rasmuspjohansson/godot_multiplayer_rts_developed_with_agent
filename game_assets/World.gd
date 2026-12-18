@@ -90,6 +90,9 @@ const LAKES_WATER_TEXTURE_PATH := "res://images/background/lakes_water.png"
 const _WaterBuilder = preload("res://WaterBuilder.gd")
 const _WallBuilder = preload("res://WallBuilder.gd")
 const _DigBuilder = preload("res://DigBuilder.gd")
+const _InfoTooltip = preload("res://InfoTooltip.gd")
+const CP_HOVER_PICK_RADIUS := 42.0
+const UNIT_HOVER_PICK_RADIUS := 24.0
 const WALL_STEEP_SHADER := preload("res://shaders/wall_steep.gdshader")
 const CP_STABLES_TEXTURE_PATH := "res://images/background/stable.png"
 const CP_BLACKSMITH_TEXTURE_PATH := "res://images/background/blacksmith2.png"
@@ -182,6 +185,11 @@ var _dragon_ai_timer: float = 0.0
 const DRAGON_AI_TICK := 0.5
 var capture_points: Array = []
 var top_bar = null
+var _info_tooltip = null
+var _pinned_tooltip_kind := ""
+var _pinned_tooltip_id: Variant = null
+var _pinned_tooltip_pos := Vector2.ZERO
+var _hover_resource_key := ""
 ## Bottom SelectionBar (clients only): order mode, stance, selected-army portraits, tools.
 var _selection_bar = null
 var _selection_bar_refresh_t := 0.0
@@ -1757,6 +1765,7 @@ func _unhandled_input(event: InputEvent):
 			if mb.pressed:
 				_last_mouse = mb.position
 				_camera_focus_army = null
+				_clear_pinned_tooltip()
 			get_viewport().set_input_as_handled()
 			return
 		if mb.button_index == MOUSE_BUTTON_LEFT or mb.button_index == MOUSE_BUTTON_RIGHT:
@@ -2141,6 +2150,12 @@ func _setup_topbar():
 	top_bar.name = "TopBar"
 	top_bar.layer = 10
 	add_child(top_bar)
+	_info_tooltip = _InfoTooltip.new()
+	_info_tooltip.name = "InfoTooltip"
+	add_child(_info_tooltip)
+	top_bar.resource_hovered.connect(_on_topbar_resource_hovered)
+	top_bar.resource_unhovered.connect(_on_topbar_resource_unhovered)
+	top_bar.resource_clicked.connect(_on_topbar_resource_clicked)
 
 ## Clients: the bottom bar hosts order mode / stance, the selected-army portraits and the
 ## tools block (range toggle + draft popup). The draft controls live in the bar's popup panel
@@ -4037,13 +4052,18 @@ func _handle_world3d_mouse_extended(event: InputEvent):
 										_set_selection([army])
 								elif not shift:
 									_clear_selection()
+							_update_world_click_tooltip(click_xz, _marquee_start_screen)
 						elif not shift:
 							_clear_selection()
+							_clear_pinned_tooltip()
+						else:
+							_clear_pinned_tooltip()
 				_marquee_active = false
 				if _marquee_overlay:
 					_marquee_overlay.set_marquee_rect(Rect2(), false)
 		elif mb.button_index == MOUSE_BUTTON_RIGHT:
 			if mb.pressed:
+				_clear_pinned_tooltip()
 				_rmb_press_screen = screen_pos
 				var gh := _raycast_ground_at_screen(screen_pos)
 				_rmb_press_ground = Vector2(gh.x, gh.z) if gh != Vector3.ZERO else Vector2.ZERO
@@ -4074,6 +4094,11 @@ func _handle_world3d_mouse_extended(event: InputEvent):
 			if gh != Vector3.ZERO:
 				var cur := Vector2(gh.x, gh.z)
 				_update_formation_ghosts_3d(_rmb_press_ground, cur)
+		if _marquee_active or _rmb_drag_active:
+			if _info_tooltip != null:
+				_info_tooltip.hide_tooltip()
+		elif _hover_resource_key.is_empty():
+			_update_world_hover_tooltip(screen_pos)
 
 func _handle_key(event: InputEventKey):
 	if event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
@@ -4085,6 +4110,9 @@ func _handle_key(event: InputEventKey):
 			_dig_have_cursor = false
 			_refresh_dig_lines()
 			_refresh_dig_status()
+			return
+		if not _pinned_tooltip_kind.is_empty():
+			_clear_pinned_tooltip()
 			return
 	if event is InputEventKey and event.pressed and not event.echo:
 		if _selection_bar != null:
@@ -4181,6 +4209,181 @@ func _get_army_at(pos_2d: Vector2, peer_id: int):
 			best_dist = d
 			best = army
 	return best
+
+func _pick_unit_for_tooltip(pos_2d: Vector2, my_id: int) -> int:
+	if _sim == null:
+		return -1
+	var best_id := -1
+	var best_dist := 1e10
+	for id in _sim.units_in_radius(pos_2d, 70.0):
+		if not _sim.is_alive(id):
+			continue
+		var ux: float = _sim.pos_x[id]
+		var uz: float = _sim.pos_z[id]
+		if _fog != null and _sim.owner_pid[id] != my_id and not _fog.is_explored(ux, uz):
+			continue
+		var pick_r := maxf(UNIT_HOVER_PICK_RADIUS, _sim.radius[id] + 10.0)
+		var d := pos_2d.distance_to(Vector2(ux, uz))
+		if d <= pick_r and d < best_dist:
+			best_dist = d
+			best_id = id
+	return best_id
+
+func _pick_capture_point_for_tooltip(pos_2d: Vector2) -> Dictionary:
+	var best_cp := {}
+	var best_dist := CP_HOVER_PICK_RADIUS
+	for cp in capture_points:
+		var node: Node3D = cp.get("node", null)
+		if node == null or not is_instance_valid(node):
+			continue
+		var cx := node.position.x
+		var cz := node.position.z
+		if _fog != null and not _fog.is_explored(cx, cz):
+			continue
+		var d := pos_2d.distance_to(Vector2(cx, cz))
+		if d <= best_dist:
+			best_dist = d
+			best_cp = cp
+	return best_cp
+
+func _player_display_name(pid: int) -> String:
+	if pid == 0:
+		return ""
+	var pdata: Variant = GameState.players.get(pid, null)
+	if typeof(pdata) == TYPE_DICTIONARY:
+		return str(pdata.get("name", "Player %d" % pid))
+	if typeof(pdata) == TYPE_STRING and not str(pdata).is_empty():
+		return str(pdata)
+	return "Player %d" % pid
+
+func _build_unit_tooltip(unit_id: int, my_id: int) -> Dictionary:
+	var utype_key: String = _UnitSim.unit_type_name(_sim.utype[unit_id])
+	var owner_pid: int = _sim.owner_pid[unit_id]
+	var is_neutral: bool = owner_pid == _UnitSim.NEUTRAL_OWNER or (int(_sim.flags[unit_id]) & _UnitSim.F_NEUTRAL) != 0
+	var is_local: bool = not is_neutral and owner_pid == my_id
+	var owner_name := _player_display_name(owner_pid)
+	var army_alive := 0
+	var stance_name := ""
+	var army_idx: int = _sim.army[unit_id]
+	if army_idx >= 0 and army_idx < _sim.armies.size():
+		var fc = _sim.armies[army_idx]
+		if fc != null:
+			army_alive = _sim.army_alive_count(fc)
+			if fc.stance >= 0 and fc.stance < _SelectionBar.STANCE_LABELS.size():
+				stance_name = _SelectionBar.STANCE_LABELS[fc.stance]
+			if owner_name.is_empty() and not fc.owner_name.is_empty():
+				owner_name = fc.owner_name
+	return _InfoTooltip.format_unit_info(
+		utype_key,
+		_sim.hp[unit_id],
+		_sim.max_hp[unit_id],
+		_sim.attack[unit_id],
+		_sim.defense[unit_id],
+		_sim.attack_range[unit_id],
+		_sim.speed[unit_id],
+		(_sim.flags[unit_id] & _UnitSim.F_RANGED) != 0,
+		(_sim.flags[unit_id] & _UnitSim.F_HORSE) != 0,
+		owner_name,
+		is_local,
+		is_neutral,
+		army_alive,
+		stance_name
+	)
+
+func _build_capture_point_tooltip(cp: Dictionary, my_id: int) -> Dictionary:
+	var cp_type := str(cp.get("type", cp.get("id", "Capture Point")))
+	var owner_pid := int(cp.get("owner_pid", 0))
+	var is_neutral := owner_pid == 0
+	var is_local := not is_neutral and owner_pid == my_id
+	var owner_name := _player_display_name(owner_pid)
+	return _InfoTooltip.format_capture_point_info(cp_type, owner_name, is_local, is_neutral)
+
+func _build_resource_tooltip(key: String) -> Dictionary:
+	var my_id := multiplayer.get_unique_id() if _multiplayer_active() else 0
+	var my_res: Dictionary = GameState.resources.get(my_id, {})
+	var amt: Variant = my_res.get(key, null) if not my_res.is_empty() else null
+	return _InfoTooltip.format_resource_info(key, amt)
+
+func _update_world_hover_tooltip(screen_pos: Vector2) -> void:
+	if _info_tooltip == null:
+		return
+	var hit := _raycast_ground_at_screen(screen_pos)
+	if hit == Vector3.ZERO:
+		if _pinned_tooltip_kind.is_empty():
+			_info_tooltip.hide_tooltip()
+		return
+	var world_xz := Vector2(hit.x, hit.z)
+	var my_id := multiplayer.get_unique_id() if _multiplayer_active() else 0
+	var unit_id := _pick_unit_for_tooltip(world_xz, my_id)
+	if unit_id >= 0:
+		var info := _build_unit_tooltip(unit_id, my_id)
+		_info_tooltip.show_tooltip(info["title"], info["body"], screen_pos)
+		return
+	var cp := _pick_capture_point_for_tooltip(world_xz)
+	if not cp.is_empty():
+		var info := _build_capture_point_tooltip(cp, my_id)
+		_info_tooltip.show_tooltip(info["title"], info["body"], screen_pos)
+		return
+	if _pinned_tooltip_kind.is_empty():
+		_info_tooltip.hide_tooltip()
+
+func _update_world_click_tooltip(world_xz: Vector2, screen_pos: Vector2) -> void:
+	if _info_tooltip == null:
+		return
+	var my_id := multiplayer.get_unique_id() if _multiplayer_active() else 0
+	var unit_id := _pick_unit_for_tooltip(world_xz, my_id)
+	if unit_id >= 0:
+		_pinned_tooltip_kind = "unit"
+		_pinned_tooltip_id = unit_id
+		_pinned_tooltip_pos = screen_pos
+		var info := _build_unit_tooltip(unit_id, my_id)
+		_info_tooltip.show_tooltip(info["title"], info["body"], screen_pos)
+		return
+	var cp := _pick_capture_point_for_tooltip(world_xz)
+	if not cp.is_empty():
+		_pinned_tooltip_kind = "capture_point"
+		_pinned_tooltip_id = str(cp.get("id", ""))
+		_pinned_tooltip_pos = screen_pos
+		var info := _build_capture_point_tooltip(cp, my_id)
+		_info_tooltip.show_tooltip(info["title"], info["body"], screen_pos)
+		return
+	_clear_pinned_tooltip()
+
+func _on_topbar_resource_hovered(key: String, screen_pos: Vector2) -> void:
+	_hover_resource_key = key
+	if _info_tooltip == null:
+		return
+	var info := _build_resource_tooltip(key)
+	_info_tooltip.show_tooltip(info["title"], info["body"], screen_pos)
+
+func _on_topbar_resource_unhovered(key: String) -> void:
+	if _hover_resource_key == key:
+		_hover_resource_key = ""
+	if _info_tooltip == null:
+		return
+	if _pinned_tooltip_kind == "resource":
+		var info := _build_resource_tooltip(str(_pinned_tooltip_id))
+		_info_tooltip.show_tooltip(info["title"], info["body"], _pinned_tooltip_pos)
+	elif _pinned_tooltip_kind.is_empty():
+		_info_tooltip.hide_tooltip()
+
+func _on_topbar_resource_clicked(key: String, screen_pos: Vector2) -> void:
+	if _info_tooltip == null:
+		return
+	if _pinned_tooltip_kind == "resource" and str(_pinned_tooltip_id) == key:
+		_clear_pinned_tooltip()
+		return
+	_pinned_tooltip_kind = "resource"
+	_pinned_tooltip_id = key
+	_pinned_tooltip_pos = screen_pos
+	var info := _build_resource_tooltip(key)
+	_info_tooltip.show_tooltip(info["title"], info["body"], screen_pos)
+
+func _clear_pinned_tooltip() -> void:
+	_pinned_tooltip_kind = ""
+	_pinned_tooltip_id = null
+	if _info_tooltip != null and _hover_resource_key.is_empty():
+		_info_tooltip.hide_tooltip()
 
 func _find_army(aid: String):
 	var a = _army_by_id.get(aid, null)
