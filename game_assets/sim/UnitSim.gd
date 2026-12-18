@@ -57,6 +57,9 @@ const KNIGHT_HP := 200.0
 const MELEE_ATTACK_RANGE := 22.0
 const SPEAR_ATTACK_RANGE := 30.0
 const RANGED_ATTACK_RANGE := 120.0
+## Unmounted bowman attack range. Stance distances are measured in this "bowshot".
+## Filled from units.json; the constant is the fallback before rules load.
+static var bowshot_range := RANGED_ATTACK_RANGE
 ## Reach past the body stays 52 (the old 70 − 18) after the body grew to 3×.
 const DRAGON_ATTACK_RANGE := 106.0
 const MELEE_PURSUIT := 80.0
@@ -424,6 +427,11 @@ static func _ensure_rules() -> void:
 	_max_slope_deg = maxf(float(bonuses.get("max_slope_deg", 45)), 0.001)
 	_range_height_bonus_max = float(bonuses.get("range_height_bonus_max", 0))
 	_max_height_bonus_height = maxf(float(bonuses.get("max_height_bonus_height", 1)), 0.001)
+	var bow_stats: Variant = _unit_stats.get("bowman", {})
+	if typeof(bow_stats) == TYPE_DICTIONARY:
+		bowshot_range = float(bow_stats.get("range", RANGED_ATTACK_RANGE))
+	else:
+		bowshot_range = RANGED_ATTACK_RANGE
 	Formation.speed_ramp_seconds = maxf(float(bonuses.get("speed_ramp_seconds", 2)), 0.0)
 	Formation.double_time_speed = float(bonuses.get("double_time_speed", 5))
 	Formation.double_time_tired_max = maxf(float(bonuses.get("double_time_tired_max", 8)), 1.0)
@@ -926,6 +934,9 @@ func step(dt: float) -> void:
 	combat_hits = 0
 	prev_x = pos_x.duplicate()
 	prev_z = pos_z.duplicate()
+	_ensure_rules()
+	# Positions have not moved yet this tick. Attack-move engagement reads this hash.
+	hash.build(pos_x, pos_z, flags, count)
 	_step_formations(dt)
 	hash.build(pos_x, pos_z, flags, count)
 	for ai in range(armies.size()):
@@ -1016,11 +1027,8 @@ func _step_formations(dt: float) -> void:
 		_army_moving[ix] = 1 if a.moving else 0
 		_army_anchor_moving[ix] = 0
 		_army_attack_order[ix] = 1 if a.order_type == Formation.OrderType.ATTACK else 0
-		_army_offensive[ix] = 1 if (
-			a.order_type == Formation.OrderType.ATTACK
-			or a.order_type == Formation.OrderType.ATTACK_MOVE
-			or a.stance == Formation.Stance.AGGRESSIVE
-		) else 0
+		_update_attack_move_engagement(a)
+		_army_offensive[ix] = 1 if _army_fights_aggressively(a) else 0
 		var fleeing := ix < _army_melee_flee.size() and _army_melee_flee[ix] != 0
 		var was_fleeing := ix < _army_was_fleeing.size() and _army_was_fleeing[ix] != 0
 		a.melee_fleeing = fleeing
@@ -1047,11 +1055,35 @@ func _step_formations(dt: float) -> void:
 				var pursuit := MELEE_PURSUIT
 				if not a.members.is_empty():
 					pursuit = pursuit_for_type(utype[a.members[0]])
-				a.update_attack_destination(dt, tgt, pursuit, contact)
+				a.update_attack_destination(dt, tgt, pursuit, contact, a.stance == Formation.Stance.AGGRESSIVE)
+		elif not fleeing and a.order_type != Formation.OrderType.ATTACK and a.order_type != Formation.OrderType.MOVE and _army_fights_aggressively(a):
+			# Standing aggressive, or an attack-move that has met an enemy: close and pursue.
+			var fighting_now: int = _army_fighting[a.index] if a.index < _army_fighting.size() else 0
+			var chase_r := bowshot_range
+			if fighting_now > 0 or a.attack_move_engaged:
+				chase_r = bowshot_range * 2.0
+			if a.stance == Formation.Stance.AGGRESSIVE and fighting_now > 0 and a.order_type != Formation.OrderType.ATTACK_MOVE:
+				chase_r = maxf(map_w, map_h)
+			var prey := _army_nearest_hostile(a, chase_r)
+			if prey >= 0:
+				var pursuit2 := MELEE_PURSUIT
+				if not a.members.is_empty():
+					pursuit2 = pursuit_for_type(utype[a.members[0]])
+				var prey_gap := _army_hostile_gap(a, prey)
+				# Foot bowmen only shoot while the anchor is still. Hold once the enemy is inside bowshot;
+				# walk again only after that enemy moves farther away.
+				if _army_is_foot_bow(a) and prey_gap <= bowshot_range:
+					a.moving = false
+					a.paused_for_contact = false
+					a.cruise_speed = 0.0
+				else:
+					a.update_attack_destination(dt, Vector2(pos_x[prey], pos_z[prey]), pursuit2, contact, true)
+			elif a.order_type == Formation.OrderType.ATTACK_MOVE and a.attack_move_engaged:
+				a.end_attack_move_engage()
 		# Cohesion crawl holds the block for stragglers. A player move does not wait:
 		# everyone walks the shared path at their own speed.
 		var cohesion := 1.0
-		var player_march: bool = a.order_type == Formation.OrderType.MOVE or a.order_type == Formation.OrderType.ATTACK_MOVE
+		var player_march: bool = a.order_type == Formation.OrderType.MOVE or (a.order_type == Formation.OrderType.ATTACK_MOVE and not a.attack_move_engaged)
 		if not player_march and alive > 0 and float(_army_straggling[ix]) > float(alive) * Formation.COHESION_STRAGGLER_FRACTION:
 			cohesion = Formation.COHESION_CRAWL_SPEED
 		# Client: glide the anchor toward the server's (see FormationController.sync_from_server).
@@ -1158,6 +1190,107 @@ func _step_double_time(a, dt: float, moved: bool) -> void:
 	elif a.tiredness < 0.0:
 		a.tiredness = minf(0.0, a.tiredness + rate * dt)
 
+## Aggressive stance, an explicit attack, or an attack-move that has met an enemy inside bowshot.
+## A plain Move is never aggressive: the player told the army to leave.
+func _army_is_foot_bow(a) -> bool:
+	for id in a.members:
+		if (flags[id] & F_ALIVE) == 0:
+			continue
+		return (flags[id] & F_RANGED) != 0 and (flags[id] & F_HORSE) == 0
+	return false
+
+func _army_fights_aggressively(a) -> bool:
+	if a.order_type == Formation.OrderType.MOVE:
+		return false
+	if a.order_type == Formation.OrderType.ATTACK:
+		return true
+	if a.order_type == Formation.OrderType.ATTACK_MOVE:
+		return a.attack_move_engaged
+	return a.stance == Formation.Stance.AGGRESSIVE
+
+func _update_attack_move_engagement(a) -> void:
+	if a.order_type != Formation.OrderType.ATTACK_MOVE or a.is_routed:
+		if a.order_type != Formation.OrderType.ATTACK_MOVE:
+			a.attack_move_engaged = false
+		return
+	_ensure_rules()
+	if not a.attack_move_engaged:
+		if _army_nearest_hostile(a, bowshot_range) >= 0:
+			a.begin_attack_move_engage()
+			if a.index >= 0 and a.index < _army_enemy_near.size():
+				_army_enemy_near[a.index] = 1
+	elif _army_nearest_hostile(a, bowshot_range * 2.0) < 0 and (a.index >= _army_fighting.size() or _army_fighting[a.index] == 0):
+		a.end_attack_move_engage()
+
+## Closest living hostile to any living member, within `radius`. -1 if none. Ties use the lower id.
+func _army_nearest_hostile(a, radius: float) -> int:
+	var best := -1
+	var best_d2 := radius * radius
+	var my_owner: int = a.owner_pid
+	var my_neutral: bool = a.is_npc
+	for id in a.members:
+		if (flags[id] & F_ALIVE) == 0:
+			continue
+		var x: float = pos_x[id]
+		var z: float = pos_z[id]
+		var found := _nearest_hostile_at(x, z, radius, my_owner, my_neutral or (flags[id] & F_NEUTRAL) != 0)
+		if found < 0:
+			continue
+		var dx: float = pos_x[found] - x
+		var dz: float = pos_z[found] - z
+		var d2 := dx * dx + dz * dz
+		if d2 < best_d2 or (d2 == best_d2 and (best < 0 or found < best)):
+			best_d2 = d2
+			best = found
+	return best
+
+func _army_hostile_gap(a, hostile: int) -> float:
+	var best := INF
+	for id in a.members:
+		if (flags[id] & F_ALIVE) == 0:
+			continue
+		var dx: float = pos_x[hostile] - pos_x[id]
+		var dz: float = pos_z[hostile] - pos_z[id]
+		best = minf(best, sqrt(dx * dx + dz * dz))
+	return best
+
+func _nearest_hostile_at(x: float, z: float, radius: float, my_owner: int, my_neutral: bool) -> int:
+	var best := -1
+	var best_d2 := radius * radius
+	var cell_start: PackedInt32Array = hash._cell_start
+	var cell_items: PackedInt32Array = hash._cell_items
+	if cell_start.is_empty():
+		return -1
+	var hcols: int = hash.cols
+	var inv_cell: float = 1.0 / hash.cell_size
+	var cx0: int = maxi(int((x - radius) * inv_cell), 0)
+	var cx1: int = mini(int((x + radius) * inv_cell), hcols - 1)
+	var cz0: int = maxi(int((z - radius) * inv_cell), 0)
+	var cz1: int = mini(int((z + radius) * inv_cell), hash.rows - 1)
+	for czz in range(cz0, cz1 + 1):
+		var row_base: int = czz * hcols
+		for cxx in range(cx0, cx1 + 1):
+			var c: int = row_base + cxx
+			if c < 0 or c + 1 >= cell_start.size():
+				continue
+			var kb: int = cell_start[c + 1]
+			for k in range(cell_start[c], kb):
+				var j: int = cell_items[k]
+				if owner_pid[j] == my_owner:
+					continue
+				var jf: int = flags[j]
+				if (jf & F_ALIVE) == 0 or (my_neutral and (jf & F_NEUTRAL) != 0):
+					continue
+				var dx: float = pos_x[j] - x
+				var dz: float = pos_z[j] - z
+				var d2 := dx * dx + dz * dz
+				if d2 > best_d2:
+					continue
+				if d2 < best_d2 or best < 0 or j < best:
+					best_d2 = d2
+					best = j
+	return best
+
 func _attack_order_target_xz(a) -> Vector2:
 	if a.order_target_unit >= 0:
 		if is_alive(a.order_target_unit):
@@ -1176,7 +1309,7 @@ func _assign_slots(a) -> void:
 	var members: PackedInt32Array = a.members
 	var slots: PackedInt32Array = a.slot_index
 	var last: int = offs.size() - 1
-	var marching: bool = not a.melee_fleeing and (a.order_type == Formation.OrderType.MOVE or a.order_type == Formation.OrderType.ATTACK_MOVE) and a.moving and not a.path.is_empty()
+	var marching: bool = not a.melee_fleeing and not a.attack_move_engaged and (a.order_type == Formation.OrderType.MOVE or a.order_type == Formation.OrderType.ATTACK_MOVE) and a.moving and not a.path.is_empty()
 	if marching and a.index >= 0 and a.index < _army_march_seen.size() and _army_march_seen[a.index] != a.march_seq:
 		_army_march_seen[a.index] = a.march_seq
 		for id in members:
@@ -1382,18 +1515,18 @@ func _step_units(dt: float) -> void:
 			enemy_near = a_near[ai] != 0
 		var x: float = px_arr[i]
 		var z: float = pz_arr[i]
+		var fc = armies[ai] if ai >= 0 else null
+		var leave_fight: bool = fc != null and fc.order_type == Formation.OrderType.MOVE
 
 		# --- combat target (time-sliced scan; cheap validation every tick) ---
 		var t: int = tgt_arr[i]
 		var rng: float = rng_arr[i]
-		# Melee units on the offensive (attack order / aggressive) acquire targets well beyond
-		# their weapon reach and walk in; otherwise two formations can sit 20 units apart
-		# with nobody in range and the fight stalls.
-		var acq: float = rng
-		if offensive and (f & F_RANGED) == 0:
-			acq = maxf(rng, MELEE_ACQUIRE_RADIUS)
 		var ranged := (f & F_RANGED) != 0
-		if t >= 0:
+		# Stance sets how far this soldier will pick a fight. A Move order drops the fight.
+		var acq: float = _acquire_radius(i, fc, ranged, rng, offensive, attack_order)
+		if leave_fight:
+			t = -1
+		elif t >= 0:
 			if (flg_arr[t] & F_ALIVE) == 0:
 				t = -1
 			elif not ranged:
@@ -1401,24 +1534,26 @@ func _step_units(dt: float) -> void:
 				var tdz: float = pz_arr[t] - z
 				if tdx * tdx + tdz * tdz > acq * acq * 1.21:
 					t = -1
-		if enemy_near and (i % COMBAT_SCAN_PHASES) == phase:
+		if not leave_fight and enemy_near and (i % COMBAT_SCAN_PHASES) == phase:
 			if t < 0 or attack_order:
-				# Wide scans (ranged, or melee acquisition radius) cover many cells; do them
-				# half as often and use the cheap weapon-range scan in between.
-				# Ranged search uses the longest downhill reach; the check below drops anyone
-				# the slope does not actually let them shoot.
+				# Wide scans cover many cells; do them half as often.
 				var wide: bool = ((tk >> 2) & 1) == (i & 1)
-				var fc = armies[ai] if ai >= 0 else null
-				if ranged:
-					if wide:
-						t = _scan_target(i, fc, _max_ranged_reach(rng))
-				else:
-					t = _scan_target(i, fc, acq if wide else rng)
+				if acq > 0.0 and (wide or not ranged):
+					t = _scan_target(i, fc, acq if wide or not ranged else rng)
+					if not ranged and not wide and acq > rng and t < 0:
+						t = _scan_target(i, fc, acq)
 		if ranged and t >= 0 and (flg_arr[t] & F_ALIVE) != 0:
 			var keep := ranged_reach(x, z, px_arr[t], pz_arr[t], rng)
 			var kdx: float = px_arr[t] - x
 			var kdz: float = pz_arr[t] - z
-			if kdx * kdx + kdz * kdz > keep * keep * 1.21:
+			var kd2 := kdx * kdx + kdz * kdz
+			# Aggressive ranged keep a target a little past shot reach so the army can pursue.
+			var keep_pad := 1.21 if offensive or attack_order else 1.0
+			if kd2 > keep * keep * keep_pad:
+				t = -1
+			elif acq > 0.0 and kd2 > acq * acq * 1.21 and not attack_order:
+				t = -1
+			elif fc != null and fc.stance == Formation.Stance.PASSIVE and not attack_order and kd2 > keep * keep:
 				t = -1
 		tgt_arr[i] = t
 		var in_combat := t >= 0
@@ -1518,7 +1653,7 @@ func _step_units(dt: float) -> void:
 			elif adx < -0.05 * step_len:
 				f &= ~F_FACING_RIGHT
 			stuck_arr[i] = 0.0
-		elif in_combat and (f & F_RANGED) == 0 and (offensive or not army_moving):
+		elif in_combat and (f & F_RANGED) == 0 and (offensive or not army_moving) and not (fc != null and fc.stance == Formation.Stance.PASSIVE and not attack_order):
 			var tdx3: float = px_arr[t] - x
 			var tdz3: float = pz_arr[t] - z
 			var td := sqrt(tdx3 * tdx3 + tdz3 * tdz3)
@@ -1914,19 +2049,40 @@ func _nearest_melee_attacker(i: int) -> int:
 					best = j
 	return best
 
+## How far this soldier looks for a fight. Bowshot is the unmounted bowman's attack range.
+func _acquire_radius(i: int, fc, ranged: bool, rng: float, offensive: bool, attack_order: bool) -> float:
+	_ensure_rules()
+	if fc != null and fc.order_type == Formation.OrderType.MOVE:
+		return 0.0
+	if attack_order:
+		if ranged:
+			return _max_ranged_reach(rng)
+		if offensive:
+			return maxf(rng, MELEE_ACQUIRE_RADIUS)
+		return rng
+	var stance: int = Formation.Stance.DEFENSIVE if fc == null else fc.stance
+	var engaged_move: bool = fc != null and fc.order_type == Formation.OrderType.ATTACK_MOVE and fc.attack_move_engaged
+	if stance == Formation.Stance.AGGRESSIVE or engaged_move:
+		return bowshot_range
+	if fc != null and fc.order_type == Formation.OrderType.ATTACK_MOVE:
+		return 0.0
+	if stance == Formation.Stance.PASSIVE:
+		if ranged:
+			return _max_ranged_reach(rng)
+		return rng
+	if stance == Formation.Stance.HOLD:
+		if ranged:
+			return _max_ranged_reach(rng)
+		return rng
+	# Defensive: only an enemy inside half a bowshot.
+	return bowshot_range * 0.5
+
 func _scan_target(i: int, fc, acq: float = -1.0) -> int:
-	var stance: int = Formation.Stance.DEFENSIVE
 	var order_army := -1
 	var order_unit := -1
-	if fc != null:
-		stance = fc.stance
-		if fc.order_type == Formation.OrderType.ATTACK:
-			order_army = fc.order_target_army
-			order_unit = fc.order_target_unit
-	var has_order := order_army >= 0 or order_unit >= 0
-	var passive := stance == Formation.Stance.PASSIVE
-	if passive and not has_order:
-		return -1
+	if fc != null and fc.order_type == Formation.OrderType.ATTACK:
+		order_army = fc.order_target_army
+		order_unit = fc.order_target_unit
 	var x: float = pos_x[i]
 	var z: float = pos_z[i]
 	var rng: float = attack_range[i] if acq <= 0.0 else acq
@@ -1966,8 +2122,6 @@ func _scan_target(i: int, fc, acq: float = -1.0) -> int:
 					pref = 2
 				elif order_army >= 0 and arm[j] == order_army:
 					pref = 1
-				if passive and pref == 0:
-					continue
 				var dx: float = px[j] - x
 				var dz: float = pz[j] - z
 				var d2 := dx * dx + dz * dz
@@ -1988,6 +2142,10 @@ func _update_enemy_near(a) -> void:
 	var maxx := -INF
 	var maxz := -INF
 	var reach := MELEE_ACQUIRE_RADIUS
+	if a.order_type == Formation.OrderType.ATTACK or a.order_type == Formation.OrderType.ATTACK_MOVE or a.stance == Formation.Stance.AGGRESSIVE:
+		reach = maxf(reach, bowshot_range)
+	elif a.stance == Formation.Stance.DEFENSIVE:
+		reach = maxf(reach, bowshot_range * 0.5)
 	var my_owner: int = a.owner_pid
 	var my_neutral := false
 	for id in a.members:

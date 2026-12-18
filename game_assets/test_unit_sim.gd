@@ -400,9 +400,9 @@ func _test_archer_melee_flee() -> void:
 	var sim2 = UnitSim.new()
 	sim2.setup(null, 1280.0, 720.0, true)
 	var a = _spawn_army(sim2, "A", 1, 400.0, 300.0, 1, UnitSim.UnitType.BOWMAN, 0.0)
-	var b = _spawn_army(sim2, "B", 2, 500.0, 300.0, 1, UnitSim.UnitType.BOWMAN, PI)
+	var b = _spawn_army(sim2, "B", 2, 450.0, 300.0, 1, UnitSim.UnitType.BOWMAN, PI)
 	_park_army(sim2, a, 400.0, 300.0)
-	_park_army(sim2, b, 500.0, 300.0)
+	_park_army(sim2, b, 450.0, 300.0)
 	var ax0: float = sim2.pos_x[a.members[0]]
 	for _step in range(20 * 3):
 		sim2.step(UnitSim.SIM_DT)
@@ -412,16 +412,17 @@ func _test_archer_melee_flee() -> void:
 		sim.pos_x[bid], clear_dist, sim2.hp[b.members[0]]
 	])
 
-## A plain move keeps the anchor walking, so a foot bowman in range holds his shot
-## until the order ends. A horse archer on the same march fires while walking.
+## A plain move leaves the fight: foot bowmen and horse archers hold fire until the
+## order ends. After arrival a defensive archer shoots an enemy inside half a bowshot.
 func _test_foot_bow_holds_fire_while_marching() -> void:
 	var bow_moving := _march_shots(UnitSim.UnitType.BOWMAN)
 	var horse_moving := _march_shots(UnitSim.UnitType.HORSE_ARCHER)
 	_check(int(bow_moving["while_moving"]) == 0, "bowman shot while marching (%d)" % int(bow_moving["while_moving"]))
 	_check(int(bow_moving["after_stop"]) > 0, "bowman did not shoot after the move ended")
-	_check(int(horse_moving["while_moving"]) > 0, "horse archer did not shoot while marching")
-	print("TEST_UNIT_SIM_MARCH_SHOT: bow_while=%d bow_after=%d horse_while=%d" % [
-		int(bow_moving["while_moving"]), int(bow_moving["after_stop"]), int(horse_moving["while_moving"])
+	_check(int(horse_moving["while_moving"]) == 0, "horse archer kept shooting through a move order (%d)" % int(horse_moving["while_moving"]))
+	_check(int(horse_moving["after_stop"]) > 0, "horse archer did not shoot after the move ended")
+	print("TEST_UNIT_SIM_MARCH_SHOT: bow_while=%d bow_after=%d horse_while=%d horse_after=%d" % [
+		int(bow_moving["while_moving"]), int(bow_moving["after_stop"]), int(horse_moving["while_moving"]), int(horse_moving["after_stop"])
 	])
 
 ## March from x=400 to x=430 past a stationary clubman at x=480 (inside bow range, outside melee).

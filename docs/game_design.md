@@ -69,6 +69,12 @@ Bonuses, all applied on top of the stored attack or speed:
 - Move orders are **not** cancelled when attacked. A bow or horse-archer army keeps the order, but while a non-ranged enemy is in weapon reach it walks away instead of following the path, then picks the order up again once it is clear.
 - Attack orders lock onto the commanded target.
 - Aggressive armies with no order are retargeted to the closest enemy army every second (`AGGRESSIVE_TICK_INTERVAL` in `World.gd`).
+- **Bowshot** is the unmounted bowman's attack range (120). Stance distances use that length, not each unit's own weapon reach.
+- **Aggressive:** a standing unit attacks an enemy that comes within bowshot. Non-ranged units walk toward that enemy. Ranged units shoot, and pursue if the enemy moves away. Unmounted units also pursue. A Move order drops the fight and the army goes where it was sent. Horse archers still shoot while moving under aggressive or attack-move.
+- **Defensive:** a unit attacks only an enemy within half a bowshot.
+- **Passive:** a unit attacks only when the enemy is already inside its own weapon reach, and it does not walk in to get there.
+- **Attack-move:** the army marches until an enemy is within bowshot, then fights as if aggressive. Bowmen stop, shoot, and pursue. Non-ranged units pursue and engage. When no enemy remains in that fight, the march continues.
+- **Hold** is unchanged: stay near the hold point and attack enemies already in weapon reach.
 
 ### Rout and victory
 - An army **routs** when fewer than **30 %** of its soldiers are alive (`ROUT_THRESHOLD`). Its survivors flee and are removed.
@@ -147,23 +153,24 @@ Do not pursue enemies beyond the allowed pursuit distance.
 
 Units should support simple behavioural stances:
 
+Stance distances use **bowshot**, the unmounted bowman's attack range. The implemented rules are in Part 1.
+
 #### Aggressive
-- Automatically engage nearby enemies.
-- May pursue enemies.
-- Suitable for melee units.
+- A standing unit attacks an enemy within bowshot.
+- Non-ranged units walk toward that enemy. Ranged units shoot and pursue if the enemy moves out. Unmounted units pursue as well.
+- A Move order drops the fight.
+- Horse archers shoot while moving.
 
 #### Defensive
-- Engage enemies that enter the combat area.
-- Limited pursuit.
-- Prefer maintaining position.
+- Attack only an enemy within half a bowshot.
 
 #### Hold Position
 - Do not voluntarily move toward enemies.
-- Attack enemies within appropriate range.
+- Attack enemies within weapon reach.
 
 #### Passive
-- Do not automatically initiate attacks.
-- Still defend/respond according to explicit player commands.
+- Attack only when the enemy is already inside weapon reach.
+- Do not walk in to start the fight.
 
 ---
 

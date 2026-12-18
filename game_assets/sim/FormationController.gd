@@ -66,6 +66,11 @@ var anchor: Vector2 = Vector2.ZERO
 ## ticks by UnitSim._step_formations so slots glide instead of jumping. Always zero on the server.
 var anchor_corr: Vector2 = Vector2.ZERO
 var dest: Vector2 = Vector2.ZERO
+## Attack-move destination, kept while the army breaks off to fight.
+var attack_move_dest: Vector2 = Vector2.ZERO
+var attack_move_facing: float = 0.0
+## True while an attack-move has met an enemy inside bowshot and is fighting as aggressive.
+var attack_move_engaged: bool = false
 var path: PackedVector2Array = PackedVector2Array()
 var path_i: int = 0
 ## Facing the formation will have at the destination. `direction` follows the path until then.
@@ -196,6 +201,7 @@ func clear_order() -> void:
 	order_target_army = -1
 	order_target_unit = -1
 	moving = false
+	attack_move_engaged = false
 	path = PackedVector2Array()
 	path_i = 0
 
@@ -206,6 +212,9 @@ func rebuild_current_path() -> void:
 		return
 	var d := dest
 	var face := dest_direction
+	if order_type == OrderType.ATTACK_MOVE and not attack_move_engaged:
+		d = attack_move_dest
+		face = attack_move_facing
 	path = PackedVector2Array()
 	_start_path_to(d, face)
 
@@ -223,7 +232,11 @@ func issue_move(p_dest: Vector2, facing: float = -999.0, attack_move: bool = fal
 	order_type = OrderType.ATTACK_MOVE if attack_move else OrderType.MOVE
 	order_target_army = -1
 	order_target_unit = -1
+	attack_move_engaged = false
 	_start_path_to(p_dest, facing)
+	if attack_move:
+		attack_move_dest = dest
+		attack_move_facing = dest_direction
 
 func issue_attack_army(target_idx: int) -> void:
 	order_type = OrderType.ATTACK
@@ -413,15 +426,33 @@ func advance_anchor(dt: float, contact_fraction: float, cohesion_scale: float = 
 			direction = line_direction_for_front(hd.angle())
 	return moved
 
+## Leave the attack-move path and fight. The march destination stays in `attack_move_dest`.
+func begin_attack_move_engage() -> void:
+	if order_type != OrderType.ATTACK_MOVE or attack_move_engaged:
+		return
+	attack_move_dest = dest
+	attack_move_facing = dest_direction
+	attack_move_engaged = true
+	hold_position = anchor
+	_target_eval_t = TARGET_REEVAL_SEC
+
+## Enemy is gone: walk the rest of the attack-move from here.
+func end_attack_move_engage() -> void:
+	if order_type != OrderType.ATTACK_MOVE or not attack_move_engaged:
+		return
+	attack_move_engaged = false
+	_start_path_to(attack_move_dest, attack_move_facing)
+
 ## ATTACK pursuit: re-path toward `target_xz` at most every TARGET_REEVAL_SEC and only if the
 ## target moved. Non-aggressive stances are leashed to hold_position by `pursuit`.
-func update_attack_destination(dt: float, target_xz: Vector2, pursuit: float, contact_fraction: float = 0.0) -> void:
+## `free_pursuit` is aggressive stance and an engaged attack-move: no leash.
+func update_attack_destination(dt: float, target_xz: Vector2, pursuit: float, contact_fraction: float = 0.0, free_pursuit: bool = false) -> void:
 	_target_eval_t += dt
 	if _target_eval_t < TARGET_REEVAL_SEC:
 		return
 	_target_eval_t = 0.0
 	var wanted := target_xz
-	if stance != Stance.AGGRESSIVE:
+	if stance != Stance.AGGRESSIVE and not free_pursuit:
 		var leash := pursuit * (0.5 if stance == Stance.HOLD else 1.0)
 		var from_hold := wanted - hold_position
 		if from_hold.length() > leash:

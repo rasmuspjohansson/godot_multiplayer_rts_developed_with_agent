@@ -136,6 +136,10 @@
       "implementation": "godot --headless --path . -s test_unit_sim.gd 2>&1 | grep -q 'TEST_UNIT_SIM_OK'"
     },
     {
+      "description_of_test": "Stances (headless): aggressive engages inside bowshot and pursues, a move order breaks the fight, defensive only fights inside half a bowshot, passive attacks only without moving, attack-move switches to aggressive inside bowshot",
+      "implementation": "godot --headless --path . -s test_stances.gd 2>&1 | grep -q 'TEST_STANCES_OK'"
+    },
+    {
       "description_of_test": "Move sync (headless, two UnitSims on the scheduled-order pipeline): lockstep stays bitwise equal; a client applying the order 2 ticks late and a client army knocked 10 units off (behind and ahead of the server) reconverge through anchor confirmation, army sync and direction-safe snapshot blends without a single backward step, step reversal or hard snap",
       "implementation": "godot --headless --path . -s test_move_sync.gd 2>&1 | grep -q 'TEST_MOVE_SYNC_OK'"
     },
